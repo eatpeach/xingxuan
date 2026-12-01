@@ -63,7 +63,6 @@ export default function DeliveryNotesTab({ orderId }: { orderId: number }) {
           { title: '日期', dataIndex: 'date', width: 110 },
           { title: '货品', width: 80, render: (_: any, r: any) => `${r.item_count} 样` },
           { title: '客户名称', dataIndex: 'customer_name', ellipsis: true },
-          { title: '收货人', width: 120, ellipsis: true, render: (_: any, r: any) => r.receiver_name || '-' },
           {
             title: '生成人 / 时间',
             width: 150,
@@ -136,7 +135,7 @@ function DeliveryNoteModal({ orderId, noteId, onClose, onSaved }: {
           if (!alive) return
           const d = r.data
           form.setFieldsValue({
-            customer_name: d.customer_name, address: d.address, receiver_name: d.receiver_name,
+            customer_name: d.customer_name, address: d.address,
             receiver_phone: d.receiver_phone, note: d.note, no: d.no, date: dayjs(d.date),
           })
           setItems((d.items || []).map(withKey))
@@ -173,7 +172,7 @@ function DeliveryNoteModal({ orderId, noteId, onClose, onSaved }: {
     try {
       const r = await api.post('saveDeliveryNote', {
         id: noteId, order_id: orderId,
-        customer_name: v.customer_name, address: v.address || '', receiver_name: v.receiver_name || '',
+        customer_name: v.customer_name, address: v.address || '', receiver_name: '',
         receiver_phone: v.receiver_phone || '', note: v.note || '', no: v.no || '', date: v.date.format('YYYY-MM-DD'),
         items: rows.map((it) => ({ name: it.name.trim(), qty: Number(it.qty), unit: it.unit || '', order_item_id: it.order_item_id || null })),
       })
@@ -223,19 +222,13 @@ function DeliveryNoteModal({ orderId, noteId, onClose, onSaved }: {
               <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="留空 = 自提" />
             </AutoComplete>
           </Form.Item>
-          <Form.Item name="receiver_name" label="收货人">
+          {/* 20261201 老板要求去掉「收货人」，只留电话；以前用过的电话可以直接选 */}
+          <Form.Item name="receiver_phone" label="电话">
             <AutoComplete
               allowClear
               placeholder="可不填"
-              options={opts.receivers.map((r) => ({ value: r.name, label: r.phone ? `${r.name}（${r.phone}）` : r.name }))}
-              onSelect={(name: string) => {
-                const hit = opts.receivers.find((r) => r.name === name)
-                if (hit?.phone) form.setFieldValue('receiver_phone', hit.phone)
-              }}
+              options={opts.receivers.filter((r) => r.phone).map((r) => ({ value: r.phone }))}
             />
-          </Form.Item>
-          <Form.Item name="receiver_phone" label="收货人电话">
-            <Input placeholder="可不填" />
           </Form.Item>
           <Form.Item name="date" label="日期" rules={[{ required: true, message: '请选择日期' }]}>
             <DatePicker style={{ width: '100%' }} allowClear={false} onChange={onDateChange} />

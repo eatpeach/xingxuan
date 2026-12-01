@@ -51,8 +51,8 @@ function Head({ d }: { d: any }) {
       <div className="sj-info">
         <div className="cell full"><div className="k">客户名称 Nama Customer</div><div className="v">{d.customer_name}</div></div>
         <div className="cell full"><div className="k">送货地址 Alamat Pengiriman</div><div className="v">{d.address || '—（自提 / Ambil sendiri）'}</div></div>
-        <div className="cell left"><div className="k">收货人 Penerima</div><div className="v">{d.receiver_name || '—'}</div></div>
-        <div className="cell"><div className="k">电话 Telepon</div><div className="v">{d.receiver_phone || '—'}</div></div>
+        {/* 20261201 老板要求：单子上不要「收货人」一栏，电话占整行 */}
+        <div className="cell full"><div className="k">电话 Telepon</div><div className="v">{d.receiver_phone || '—'}</div></div>
       </div>
     </>
   )
@@ -266,7 +266,7 @@ const styles = `
 .sj-info .cell { padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .sj-info .cell.left { border-right: 1px solid var(--line); }
 .sj-info .cell.full { grid-column: 1 / -1; }
-.sj-info .cell:nth-last-child(-n+2) { border-bottom: none; }
+.sj-info .cell:last-child { border-bottom: none; }
 .sj-info .k { font-size: 8.5pt; }
 .sj-info .v { font-weight: 600; white-space: pre-line; word-break: break-word; }
 

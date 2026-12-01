@@ -90,8 +90,9 @@ function handle_getDeliveryNoteDefaults(PDO $pdo, array $input, array $user): vo
     foreach ($st->fetchAll() as $h) {
         $a = trim((string) $h['address']);
         if ($a !== '' && !in_array($a, $addresses, true)) $addresses[] = $a;
-        $n = trim((string) $h['receiver_name']);
-        if ($n !== '' && !isset($receivers[$n])) $receivers[$n] = ['name' => $n, 'phone' => (string) $h['receiver_phone']];
+        // 「收货人」一栏已去掉（20261201），只按电话记
+        $ph = trim((string) $h['receiver_phone']);
+        if ($ph !== '' && !isset($receivers[$ph])) $receivers[$ph] = ['name' => (string) $h['receiver_name'], 'phone' => $ph];
     }
     jsonOk([
         'order' => ['id' => (int) $o['id'], 'no' => $o['no'], 'customer_id' => (int) $o['customer_id'],
