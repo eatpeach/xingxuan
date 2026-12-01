@@ -846,6 +846,32 @@ class Database
         if (!in_array('tax_no', $custCols, true)) {
             $pdo->exec("ALTER TABLE customers ADD COLUMN tax_no TEXT DEFAULT ''");
         }
+        // 20261201：送货单 SURAT JALAN。税卡地址给送货单的「送货地址」下拉用。
+        // 回滚：忽略 tax_address 列和 delivery_notes 表即可
+        if (!in_array('tax_address', $custCols, true)) {
+            $pdo->exec("ALTER TABLE customers ADD COLUMN tax_address TEXT DEFAULT ''");
+        }
+        $pdo->exec("CREATE TABLE IF NOT EXISTS delivery_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            customer_id INTEGER,
+            no TEXT NOT NULL UNIQUE,
+            customer_name TEXT DEFAULT '',
+            address TEXT DEFAULT '',
+            receiver_name TEXT DEFAULT '',
+            receiver_phone TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            date TEXT NOT NULL,
+            items TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_by INTEGER,
+            created_by_name TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            updated_by INTEGER,
+            updated_at TEXT
+        )");
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_delivery_notes_order ON delivery_notes(order_id)");
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_delivery_notes_customer ON delivery_notes(customer_id)");
 
         // 发票：开票金额（可按收款比例部分开票）+ 买方抬头快照
         // 卖方主体早就快照了（invoice_entity_*），买方一直现读 customers，客户改名历史发票会跟着漂

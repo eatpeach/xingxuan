@@ -1,4 +1,5 @@
 import { depositByPct, pctText } from '../utils/deposit'
+import DeliveryNotesTab from './DeliveryNotes'
 import { useEffect, useRef, useState } from 'react'
 import {
   ActionType,
@@ -620,6 +621,12 @@ export function OrderDetail({
                     onChange={load}
                   />
                 ),
+              },
+              {
+                // 20261201：送货单 SURAT JALAN，手动点才生成，一张订单可以开多张
+                key: 'delivery',
+                label: '送货单',
+                children: <DeliveryNotesTab orderId={order.id} />,
               },
               {
                 key: 'completion',

@@ -376,11 +376,13 @@ function EditCustomer({
         rules={[{ required: true }]}
         colProps={{ span: 12 }}
       />
-      <ProFormText name="company" label="公司名称" colProps={{ span: 12 }} />
+      <ProFormText name="company" label="公司名称（税卡名称）" colProps={{ span: 12 }} />
       {/* 开发票买方抬头要用；这里存了，开票弹窗就自动带出来 */}
       <ProFormText name="tax_no" label="税号 NPWP" colProps={{ span: 12 }} />
       <ProFormText name="wechat" label="微信" colProps={{ span: 12 }} />
       <ProFormText name="address" label="项目地址" colProps={{ span: 12 }} />
+      {/* 20261201：送货单的「送货地址」可以直接选它 */}
+      <ProFormText name="tax_address" label="税卡地址" placeholder="NPWP 上的地址，送货单可直接选" colProps={{ span: 24 }} />
       <Col span={12}>
         <Form.Item name="category" label="客户分类">
           <AutoComplete

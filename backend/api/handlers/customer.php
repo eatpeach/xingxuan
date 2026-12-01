@@ -174,6 +174,10 @@ function handle_createCustomer(PDO $pdo, array $input, array $user): void
         (string) ($input['material_needs'] ?? ''),
     ]);
     $cid = (int) $pdo->lastInsertId();
+    // 税卡地址（20261201，送货单用）：单独写，不动上面那条按位置绑定的长 SQL
+    if (isset($input['tax_address'])) {
+        $pdo->prepare("UPDATE customers SET tax_address = ? WHERE id = ?")->execute([trim((string) $input['tax_address']), $cid]);
+    }
     opLog($pdo, 'customer', $cid, 'create', "{$code} {$name}", (int) $user['id']);
 
     // 快速报价：勾选「已报价」时直接建一条简化询价 + 报价记录
@@ -266,6 +270,10 @@ function handle_updateCustomer(PDO $pdo, array $input, array $user): void
         (string) ($input['material_needs'] ?? ''),
         $id,
     ]);
+    // 税卡地址：前端没传这个字段就不动它（别的入口改客户时不会被清空）
+    if (isset($input['tax_address'])) {
+        $pdo->prepare("UPDATE customers SET tax_address = ? WHERE id = ?")->execute([trim((string) $input['tax_address']), $id]);
+    }
     jsonOk(['id' => $id]);
 }
 
