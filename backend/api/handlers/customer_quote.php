@@ -955,7 +955,7 @@ function handle_deleteQuoteFollowLog(PDO $pdo, array $input, array $user): void
 
 function handle_listCustomerQuotes(PDO $pdo, array $input, array $user): void
 {
-    $where = 'q.id IS NOT NULL';
+    $where = 'q.id IS NOT NULL' . branchCustSql('q.customer_id', $user);   // 分公司隔离（20261203）
     // 20261006：销售要自己录报价、自己生成订单，报价单全部可见；mine=1 只看自己的
     if (!empty($input['mine'])) {
         $where .= " AND q.customer_id IN (SELECT id FROM customers WHERE owner_id = " . (int) ($user['id'] ?? 0) . ")";

@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { message } from 'antd'
+import { getBranchScope } from './utils/branch'
 
 // 后端是 action-based 单入口：所有请求都发到 /api/handler.php?action=xxx
 // dev 时通过 vite 代理转发到 PHP，生产直接同域部署
@@ -12,6 +13,11 @@ const inVendor = () => window.location.pathname.startsWith('/vendor')
 http.interceptors.request.use((cfg) => {
   const t = localStorage.getItem(inVendor() ? 'vendor_token' : 'token')
   if (t) cfg.headers.Authorization = `Bearer ${t}`
+  // 分公司（20261203）：管理员在页面顶部选的分公司，后端据此只返回那一家的数据。普通账号发了也没用，后端只认自己的分公司
+  if (!inVendor()) {
+    const b = getBranchScope()
+    if (b) cfg.headers['X-Branch'] = String(b)
+  }
   return cfg
 })
 

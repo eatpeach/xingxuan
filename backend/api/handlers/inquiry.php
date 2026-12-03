@@ -111,7 +111,9 @@ function handle_listInquiries(PDO $pdo, array $input, array $user): void
     $page = pageInt($input['page'] ?? 1, 1);
     $size = pageInt($input['page_size'] ?? 20, 20, 1, 200);
 
-    $where = '1=1';
+    // 分公司隔离（20261203）：商机跟着客户走
+    $bSql = branchCustSql('i.customer_id', $user);
+    $where = '1=1' . $bSql;
     $params = [];
     if ($kw !== '') {
         // 支持按 群编号/客户名/简称 搜索
@@ -193,10 +195,10 @@ function handle_listInquiries(PDO $pdo, array $input, array $user): void
     _dealAttachToInquiries($pdo, $ret['items'], $user);
     // 客户税票开了没有（20261127），只读标记
     _taxAttachToInquiries($pdo, $ret['items']);
-    $stM = $pdo->prepare("SELECT COUNT(*) FROM inquiries i WHERE {$mineSql}");
+    $stM = $pdo->prepare("SELECT COUNT(*) FROM inquiries i WHERE {$mineSql}{$bSql}");
     $stM->execute();
     $ret['mine_count'] = (int) $stM->fetchColumn();
-    $ret['all_count'] = (int) $pdo->query("SELECT COUNT(*) FROM inquiries")->fetchColumn();
+    $ret['all_count'] = (int) $pdo->query("SELECT COUNT(*) FROM inquiries i WHERE 1=1{$bSql}")->fetchColumn();
     jsonOk($ret);
 }
 

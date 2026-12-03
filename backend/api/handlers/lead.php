@@ -137,6 +137,8 @@ function handle_listLeads(PDO $pdo, array $input, array $user): void
     if (!empty($input['date_to'])) { $where .= " AND l.lead_date <= ?"; $params[] = (string) $input['date_to']; }
     // 销售只看自己名下的线索
     if (isSalesScoped($user)) { $where .= " AND l.owner_id = ?"; $params[] = (int) $user['id']; }
+    // 分公司隔离（20261203）：进线不挂客户，按负责人所在分公司
+    $where .= branchUserSql('l.owner_id', $user);
 
     if (!empty($input['referrer_lead_id'])) {
         $where .= " AND l.referrer_lead_id = ?";
@@ -383,6 +385,7 @@ function handle_addLeadFollow(PDO $pdo, array $input, array $user): void
 function handle_leadStats(PDO $pdo, array $input, array $user): void
 {
     $scope = isSalesScoped($user) ? ' AND l.owner_id = ' . (int) $user['id'] : '';
+    $scope .= branchUserSql('l.owner_id', $user);
     $today = date('Y-m-d');
     $monthStart = date('Y-m-01');
 

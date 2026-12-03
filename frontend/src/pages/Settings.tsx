@@ -23,6 +23,7 @@ import {
   Tooltip,
 } from 'antd'
 import { PlusOutlined, UploadOutlined } from '@ant-design/icons'
+import { branchShort, getBranches } from '../utils/branch'
 import { api } from '../api'
 import { MODULES, ROLE_LABEL, ROLE_OPTIONS } from '../roles'
 import { applyThemeColor, DEFAULT_THEME_COLOR } from '../theme'
@@ -550,6 +551,8 @@ interface UserRow {
   is_active: number
   can_edit_locked_quote?: number
   can_tax_invoice?: number
+  branch_id?: number
+  is_branch_manager?: number
   created_at: string
 }
 
@@ -577,8 +580,8 @@ function UsersPane() {
     setEditing(u)
     form.setFieldsValue(
       u
-        ? { username: u.username, name: u.name, role: u.role, phone: u.phone }
-        : { username: '', name: '', role: 'sales', phone: '', password: '' },
+        ? { username: u.username, name: u.name, role: u.role, phone: u.phone, branch_id: u.branch_id || 1, is_branch_manager: Number(u.is_branch_manager) === 1 }
+        : { username: '', name: '', role: 'sales', phone: '', password: '', branch_id: 1, is_branch_manager: false },
     )
     setEditOpen(true)
   }
@@ -587,7 +590,7 @@ function UsersPane() {
     try {
       const v = await form.validateFields()
       setSaving(true)
-      await api.post('saveUser', { id: editing?.id, ...v })
+      await api.post('saveUser', { id: editing?.id, ...v, is_branch_manager: v.is_branch_manager ? 1 : 0 })
       message.success('已保存')
       setEditOpen(false)
       load()
@@ -642,6 +645,18 @@ function UsersPane() {
             render: (v) => <Tag color={v === 'admin' ? 'red' : 'blue'}>{ROLE_LABEL[v] || v}</Tag>,
           },
           { title: '电话', dataIndex: 'phone', width: 140, render: (v) => v || '-' },
+          {
+            // 20261203：账号属于哪个分公司。供应商共享，客户 / 商机 / 订单只看本分公司的；管理员、财务看全公司
+            title: '分公司',
+            dataIndex: 'branch_id',
+            width: 150,
+            render: (v, u) => (
+              <Space size={4}>
+                <Tag color={Number(v) > 1 ? 'purple' : 'default'}>{branchShort(v || 1) || '-'}</Tag>
+                {Number(u.is_branch_manager) === 1 && <Tag color="gold">负责人</Tag>}
+              </Space>
+            ),
+          },
           {
             title: '状态',
             dataIndex: 'is_active',
@@ -765,6 +780,22 @@ function UsersPane() {
           </Form.Item>
           <Form.Item name="phone" label="电话">
             <Input />
+          </Form.Item>
+          <Form.Item
+            name="branch_id"
+            label="所属分公司"
+            rules={[{ required: true }]}
+            extra="决定这个账号能看到哪些客户、商机、订单。供应商和商品库全公司共享。管理员、财务不受限，可以在页面顶部切换。"
+          >
+            <Select options={getBranches().map((b) => ({ value: b.id, label: b.name }))} />
+          </Form.Item>
+          <Form.Item
+            name="is_branch_manager"
+            label="分公司负责人"
+            valuePropName="checked"
+            extra="打开后，这个账号能看本分公司全部客户和整个分公司的工作台（普通销售只算自己名下的）。"
+          >
+            <Switch />
           </Form.Item>
         </Form>
       </Modal>

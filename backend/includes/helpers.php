@@ -144,6 +144,8 @@ function setSetting(PDO $pdo, string $key, string $value, string $description = 
 
 function nextNo(PDO $pdo, string $table, string $prefix): string
 {
+    // 分公司前缀（20261203）：总部不加，三宝垄是 SM，各自单独排流水。供应商报价单 GB 是共享的，不加
+    if ($table !== 'supplier_quotes' && function_exists('branchNoPrefix')) $prefix = branchNoPrefix($pdo) . $prefix;
     $today = date('Ymd');
     $like = $prefix . $today . '%';
     $st = $pdo->prepare("SELECT MAX(no) FROM {$table} WHERE no LIKE ?");
@@ -368,7 +370,8 @@ function loginRateClear(PDO $pdo, string $username, string $ip): void
  */
 function isSalesScoped(array $user): bool
 {
-    return ($user['role'] ?? '') === 'sales';
+    // 分公司负责人（20261203）：本分公司内要看全部，不按「只看自己名下」收口；跨分公司由 branch.php 另外拦
+    return ($user['role'] ?? '') === 'sales' && empty($user['is_branch_manager']);
 }
 
 /**

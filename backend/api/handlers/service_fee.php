@@ -51,7 +51,7 @@ function handle_listServiceInvoices(PDO $pdo, array $input, array $user): void
 {
     $page = pageInt($input['page'] ?? 1, 1);
     $size = pageInt($input['page_size'] ?? 20, 20, 1, 100);
-    $where = ['1=1'];
+    $where = ['1=1' . branchCustSql('s.customer_id', $user)];   // 分公司隔离（20261203）
     $params = [];
     if (!empty($input['status'])) { $where[] = 's.status = ?'; $params[] = (string) $input['status']; }
     if (!empty($input['customer_id'])) { $where[] = 's.customer_id = ?'; $params[] = (int) $input['customer_id']; }

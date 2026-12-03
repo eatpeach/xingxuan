@@ -32,7 +32,10 @@ function handle_me(PDO $pdo, array $user): void
 {
     // initial_pwd 是系统下发密码的明文，绝不能随 me 接口发到前端
     unset($user['password_hash'], $user['initial_pwd']);
-    jsonOk(['user' => $user]);
+    // 分公司（20261203）：前端要知道有哪些分公司、当前账号是不是全公司视角（能切换）
+    $branches = array_values(array_map(fn ($b) => ['id' => (int) $b['id'], 'code' => $b['code'], 'name' => $b['name']], branchList($pdo)));
+    $user['branch_name'] = branchList($pdo)[(int) ($user['branch_id'] ?? 1)]['name'] ?? '';
+    jsonOk(['user' => $user, 'branches' => $branches, 'can_switch_branch' => isGlobalRole($user)]);
 }
 
 function handle_changePassword(PDO $pdo, array $input, array $user): void

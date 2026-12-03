@@ -36,7 +36,7 @@ function handle_workPlanCalendar(PDO $pdo, array $input, array $user): void
         $st = $pdo->prepare("SELECT plan_date,
                 COUNT(*) AS total,
                 SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done
-            FROM work_plans WHERE plan_date >= ? AND plan_date <= ?
+            FROM work_plans WHERE plan_date >= ? AND plan_date <= ?" . branchUserSql('user_id', $user) . "
             GROUP BY plan_date");
         $st->execute([$start, $end]);
     } else {
@@ -56,13 +56,14 @@ function handle_listTeamWorkPlans(PDO $pdo, array $input, array $user): void
     $date = trim((string) ($input['date'] ?? ''));
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) jsonError('日期格式错误');
 
-    $users = $pdo->query("SELECT id, username, name, role FROM users WHERE is_active = 1 ORDER BY role, id")->fetchAll();
+    // 分公司隔离（20261203）：团队视图只看本分公司同事的计划
+    $users = $pdo->query("SELECT id, username, name, role FROM users WHERE is_active = 1" . branchColSql('branch_id', $user) . " ORDER BY role, id")->fetchAll();
     $st = $pdo->prepare("SELECT w.*, c.name AS customer_name, c.short_name AS customer_short_name,
                c.code AS customer_code, i.no AS inquiry_no
         FROM work_plans w
         LEFT JOIN customers c ON c.id = w.customer_id
         LEFT JOIN inquiries i ON i.id = w.inquiry_id
-        WHERE w.plan_date = ?
+        WHERE w.plan_date = ?" . branchUserSql('w.user_id', $user) . "
         ORDER BY w.user_id ASC, w.status DESC, w.quadrant ASC, w.id ASC");
     $st->execute([$date]);
     jsonOk(['users' => $users, 'items' => $st->fetchAll()]);
@@ -159,7 +160,7 @@ function handle_searchInquiries(PDO $pdo, array $input): void
                c.code AS customer_code, c.name AS customer_name, c.short_name AS customer_short_name
         FROM inquiries i
         LEFT JOIN customers c ON c.id = i.customer_id
-        WHERE (? = '' OR i.no LIKE ? OR i.title LIKE ? OR c.name LIKE ? OR c.short_name LIKE ? OR c.code LIKE ?)
+        WHERE (? = '' OR i.no LIKE ? OR i.title LIKE ? OR c.name LIKE ? OR c.short_name LIKE ? OR c.code LIKE ?)" . branchCustSql('i.customer_id') . "
         ORDER BY i.id DESC LIMIT 15");
     $st->execute([$kw, $like, $like, $like, $like, $like]);
     jsonOk(['items' => $st->fetchAll()]);

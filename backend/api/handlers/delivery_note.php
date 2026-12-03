@@ -12,16 +12,18 @@
  * 回滚：删掉本文件和路由即可；delivery_notes 表、customers.tax_address 列不影响别的功能。
  */
 
-function _dnPrefix(string $date): string
+function _dnPrefix(PDO $pdo, string $date): string
 {
     $ts = strtotime($date) ?: time();
-    return 'HH-' . date('y', $ts) . '-' . date('m', $ts) . '-';
+    // 分公司（20261203）：总部 HH-，三宝垄 SM-，各排各的流水
+    $head = branchNoPrefix($pdo) ?: 'HH';
+    return $head . '-' . date('y', $ts) . '-' . date('m', $ts) . '-';
 }
 
 /** 这个月份的下一个单号 */
 function _dnNextNo(PDO $pdo, string $date): string
 {
-    $prefix = _dnPrefix($date);
+    $prefix = _dnPrefix($pdo, $date);
     $st = $pdo->prepare("SELECT no FROM delivery_notes WHERE no LIKE ?");
     $st->execute([$prefix . '%']);
     $max = 0;
@@ -148,6 +150,7 @@ function handle_saveDeliveryNote(PDO $pdo, array $input, array $user): void
             $orderId = (int) $o['id'];
             $customerId = (int) $o['customer_id'];
         }
+        $GLOBALS['XX_REQ_BRANCH'] = branchOfEntity($pdo, 'customer', $customerId) ?: BRANCH_HQ;
         if ($no === '') $no = _dnNextNo($pdo, $date);
         if (mb_strlen($no) > 40) jsonError('单号太长');
         $st = $pdo->prepare("SELECT id FROM delivery_notes WHERE no = ? AND id != ?");

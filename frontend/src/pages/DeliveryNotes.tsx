@@ -155,7 +155,7 @@ function DeliveryNoteModal({ orderId, noteId, onClose, onSaved }: {
   const onDateChange = async (d: any) => {
     if (!d || noTouched) return
     try {
-      const r = await api.get('nextDeliveryNoteNo', { date: d.format('YYYY-MM-DD') })
+      const r = await api.get('nextDeliveryNoteNo', { date: d.format('YYYY-MM-DD'), order_id: orderId })
       form.setFieldValue('no', r.no)
     } catch { /* 单号留着原来的，保存时后端还会查重 */ }
   }

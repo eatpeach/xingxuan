@@ -13,6 +13,7 @@ import { AutoComplete, Button, Col, Form, Popconfirm, Radio, Select, Space, Tag,
 import { CopyOutlined, PlusOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { branchShort, canSwitchBranch, getBranchScope, getBranches } from '../utils/branch'
 import AssignOwnerButton, { OwnerTag, useStaffOptions } from './AssignOwner'
 import { copyText } from '../utils/copyText'
 import CustomerCodeSearch from '../components/CustomerCodeSearch'
@@ -97,6 +98,14 @@ export default function CustomersPage() {
       ellipsis: true,
       render: (_, r) => r.short_name || r.name,
     },
+    // 20261203：管理员 / 财务才看得到这一列（其他人只看得到自己分公司的客户，没必要标）
+    ...(canSwitchBranch() && getBranches().length > 1 ? [{
+      title: '分公司',
+      dataIndex: 'branch_id',
+      width: 84,
+      search: false,
+      render: (_: any, r: any) => <Tag color={Number(r.branch_id) > 1 ? 'purple' : 'default'}>{branchShort(r.branch_id || 1)}</Tag>,
+    } as ProColumns<Customer>] : []),
     { title: '公司名称', dataIndex: 'company', width: 160, ellipsis: true, search: false },
     {
       // 销售只看得到自己名下的客户，所以这一列对管理员是分配依据，对销售是确认自己的
@@ -383,6 +392,19 @@ function EditCustomer({
       <ProFormText name="address" label="项目地址" colProps={{ span: 12 }} />
       {/* 20261201：送货单的「送货地址」可以直接选它 */}
       <ProFormText name="tax_address" label="税卡地址" placeholder="NPWP 上的地址，送货单可直接选" colProps={{ span: 24 }} />
+      {/* 20261203：只有管理员 / 财务能指定或改客户的分公司；其他人录的客户自动归自己的分公司 */}
+      {canSwitchBranch() && getBranches().length > 1 && (
+        <Col span={12}>
+          <Form.Item
+            name="branch_id"
+            label="所属分公司"
+            initialValue={(record as any)?.branch_id || getBranchScope() || 1}
+            tooltip="客户的商机、报价、订单都跟着客户走。改了分公司，这些也会一起划过去"
+          >
+            <Select options={getBranches().map((b) => ({ value: b.id, label: b.name }))} />
+          </Form.Item>
+        </Col>
+      )}
       <Col span={12}>
         <Form.Item name="category" label="客户分类">
           <AutoComplete

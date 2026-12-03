@@ -17,6 +17,8 @@ $input = json_decode($argv[2] ?? '{}', true) ?: [];
 $st = $pdo->prepare("SELECT * FROM users WHERE id = ?");
 $st->execute([(int) ($argv[3] ?? 1)]);
 $user = $st->fetch() ?: [];
+// 和线上入口一样先过分公司那道闸（管理员切分公司用环境变量 XX_BRANCH 模拟）
+branchGuard($pdo, $user ?: null, preg_replace('/^handle_/', '', $fn), $input);
 $r = new ReflectionFunction($fn);
 $n = $r->getNumberOfParameters();
 if ($n === 3) $fn($pdo, $input, $user);

@@ -16,13 +16,14 @@ function handle_listUsers(PDO $pdo, array $user): void
     // 给他们的是脱敏版：只有 id 和显示名，看不到角色/电话/启用状态，
     // 更不可能看到密码相关字段。
     if (($user['role'] ?? '') !== 'admin') {
-        $rows = $pdo->query("SELECT id, name, username FROM users WHERE is_active = 1 ORDER BY id ASC")->fetchAll();
+        // 分公司隔离（20261203）：只列本分公司的同事（财务是全公司视角，不限）
+        $rows = $pdo->query("SELECT id, name, username FROM users WHERE is_active = 1" . branchColSql('branch_id', $user) . " ORDER BY id ASC")->fetchAll();
         foreach ($rows as &$r) $r['is_active'] = 1;
         unset($r);
         jsonOk(['items' => $rows]);
     }
     $rows = $pdo->query("SELECT id, username, name, role, phone, is_active, created_at,
-            (initial_pwd != '') AS pwd_viewable, must_change_pwd, can_edit_locked_quote, can_tax_invoice
+            (initial_pwd != '') AS pwd_viewable, must_change_pwd, can_edit_locked_quote, can_tax_invoice, branch_id, is_branch_manager
         FROM users ORDER BY is_active DESC, id ASC")->fetchAll();
     jsonOk(['items' => $rows]);
 }
@@ -35,6 +36,10 @@ function handle_saveUser(PDO $pdo, array $input, array $user): void
     $role = trim((string) ($input['role'] ?? 'sales'));
     $phone = trim((string) ($input['phone'] ?? ''));
     if ($role === '') $role = 'sales';
+    // 分公司（20261203）：账号属于哪个分公司；分公司负责人 = 本分公司内能看全部客户和看板
+    $branchId = (int) ($input['branch_id'] ?? 0);
+    if (!isset(branchList($pdo)[$branchId])) $branchId = BRANCH_HQ;
+    $isMgr = !empty($input['is_branch_manager']) ? 1 : 0;
 
     if ($id) {
         // 不允许把最后一个管理员改成非管理员
@@ -48,8 +53,9 @@ function handle_saveUser(PDO $pdo, array $input, array $user): void
                 jsonError('至少保留一个启用中的管理员');
             }
         }
-        $st = $pdo->prepare("UPDATE users SET name=?, role=?, phone=?, updated_at=datetime('now','localtime') WHERE id=?");
-        $st->execute([$name, $role, $phone, $id]);
+        $st = $pdo->prepare("UPDATE users SET name=?, role=?, phone=?, branch_id=?, is_branch_manager=?, updated_at=datetime('now','localtime') WHERE id=?");
+        $st->execute([$name, $role, $phone, $branchId, $isMgr, $id]);
+        opLog($pdo, 'user', $id, 'save', "角色 {$role}，分公司 {$branchId}" . ($isMgr ? '（负责人）' : ''), (int) $user['id']);
         jsonOk(['id' => $id]);
     }
 
@@ -63,8 +69,8 @@ function handle_saveUser(PDO $pdo, array $input, array $user): void
     $st->execute([$username]);
     if ($st->fetch()) jsonError('用户名已存在');
 
-    $st = $pdo->prepare("INSERT INTO users (username, password_hash, name, role, phone) VALUES (?, ?, ?, ?, ?)");
-    $st->execute([$username, password_hash($password, PASSWORD_BCRYPT), $name, $role, $phone]);
+    $st = $pdo->prepare("INSERT INTO users (username, password_hash, name, role, phone, branch_id, is_branch_manager) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    $st->execute([$username, password_hash($password, PASSWORD_BCRYPT), $name, $role, $phone, $branchId, $isMgr]);
     jsonOk(['id' => (int) $pdo->lastInsertId()]);
 }
 

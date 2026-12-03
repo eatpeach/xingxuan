@@ -11,7 +11,7 @@
 
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS, PUT, DELETE');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-Branch');
 header('Content-Type: application/json; charset=utf-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -24,6 +24,7 @@ require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/wecom.php';
 require_once __DIR__ . '/../includes/freight.php';
 require_once __DIR__ . '/../includes/money_audit.php';
+require_once __DIR__ . '/../includes/branch.php';
 
 $db = Database::getInstance();
 $db->initialize();
@@ -75,6 +76,8 @@ if (in_array($action, $vendorActions, true)) {
 } elseif (!in_array($action, $publicActions, true)) {
     $user = requireAuth($pdo);
 }
+// 分公司隔离（20261203）：请求里点名的客户 / 商机 / 订单…不是自己分公司的，这里直接 403。见 includes/branch.php
+branchGuard($pdo, $user, $action, $input);
 
 require_once __DIR__ . '/handlers/auth.php';
 require_once __DIR__ . '/handlers/customer.php';

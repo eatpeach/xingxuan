@@ -8,12 +8,18 @@ function handle_dashboardOverview(PDO $pdo, array $user): void
     // 没有注入面；这些查询本来就是 $pdo->query() 不带参数的写法
     $uid = (int) ($user['id'] ?? 0);
     $scoped = isSalesScoped($user);
-    $ordScope = $scoped ? " AND o.customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '';
-    $cusScope = $scoped ? " WHERE owner_id = {$uid}" : '';
-    $cusAnd   = $scoped ? " AND owner_id = {$uid}" : '';
-    $inqScope = $scoped ? " WHERE customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '';
-    $inqAnd   = $scoped ? " AND customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '';
-    $qScope   = $scoped ? " AND customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '';
+    // 分公司隔离（20261203）：再叠一层「只算本分公司的客户」。管理员按顶部切换的分公司，没切 = 全公司
+    $bid = branchScopeId($user);
+    $scoped = $scoped || $bid > 0;   // 下面只用它判断「要不要收口」
+    $custIn = "(SELECT id FROM customers WHERE 1=1"
+        . (isSalesScoped($user) ? " AND owner_id = {$uid}" : '')
+        . ($bid ? " AND branch_id = {$bid}" : '') . ")";
+    $ordScope = $scoped ? " AND o.customer_id IN {$custIn}" : '';
+    $cusScope = $scoped ? " WHERE id IN {$custIn}" : '';
+    $cusAnd   = $scoped ? " AND id IN {$custIn}" : '';
+    $inqScope = $scoped ? " WHERE customer_id IN {$custIn}" : '';
+    $inqAnd   = $scoped ? " AND customer_id IN {$custIn}" : '';
+    $qScope   = $scoped ? " AND customer_id IN {$custIn}" : '';
 
     $today = date('Y-m-d');
     $monthStart = date('Y-m-01');
@@ -243,7 +249,7 @@ function handle_dashboardOverview(PDO $pdo, array $user): void
             'inquiries_total' => $q("SELECT COUNT(*) FROM inquiries{$inqScope}"),
             'inquiries_pending' => $q("SELECT COUNT(*) FROM inquiries WHERE status IN ('draft','to_dispatch','dispatching'){$inqAnd}"),
             'dispatch_pending_response' => $q("SELECT COUNT(*) FROM dispatches d WHERE d.status IN ('pending','sent')"
-                . ($scoped ? " AND d.inquiry_id IN (SELECT id FROM inquiries WHERE customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid}))" : '')),
+                . ($scoped ? " AND d.inquiry_id IN (SELECT id FROM inquiries WHERE customer_id IN {$custIn})" : '')),
             'quotes_draft' => $q("SELECT COUNT(*) FROM customer_quotes WHERE status IN ('draft','to_review'){$qScope}"),
             'quotes_sent' => $q("SELECT COUNT(*) FROM customer_quotes WHERE status='sent'{$qScope}"),
             'orders_completed' => $completedCount,
@@ -285,7 +291,7 @@ function handle_dashboardIdleCustomers(PDO $pdo, array $input, array $user): voi
     if ($months < 1 || $months > 12) $months = 1;
     $cutoff = date('Y-m-d', strtotime("-{$months} months"));
     $uid = (int) ($user['id'] ?? 0);
-    $ownWhere = isSalesScoped($user) ? " AND c.owner_id = {$uid}" : '';
+    $ownWhere = (isSalesScoped($user) ? " AND c.owner_id = {$uid}" : '') . branchColSql('c.branch_id', $user);
 
     $st = $pdo->prepare("
         SELECT c.id, c.code, c.name, c.short_name, c.source, c.created_at,
@@ -341,8 +347,8 @@ function handle_dashboardDealRanking(PDO $pdo, array $user): void
     $dealStatus = "('in_progress','completed','pending_contract')";
     // 销售只看自己客户的成交
     $uid = (int) ($user['id'] ?? 0);
-    $ordScope = isSalesScoped($user)
-        ? " AND o.customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '';
+    $ordScope = (isSalesScoped($user)
+        ? " AND o.customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '') . branchCustSql('o.customer_id', $user);
 
     // 品类词表：长的排前面，保证最长匹配
     $catNames = $pdo->query("SELECT name FROM categories WHERE is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
@@ -666,6 +672,7 @@ function _liveBoardPayload(PDO $pdo, ?array $user): array
 {
     $uid = (int) ($user['id'] ?? 0);
     $scope = ($user && isSalesScoped($user)) ? " AND o.customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '';
+    if ($user) $scope .= branchCustSql('o.customer_id', $user);   // 分公司隔离（20261203）
     $where = "WHERE o.status IN ('in_progress','completed','pending_contract') AND o.deal_confirmed_at IS NOT NULL{$scope}";
     $today = date('Y-m-d');
     $monthStart = date('Y-m-01');
@@ -729,7 +736,7 @@ function handle_dashboardDealList(PDO $pdo, array $input, array $user): void
 {
     $scope = (string) ($input['scope'] ?? 'month');
     $uid = (int) ($user['id'] ?? 0);
-    $ordScope = isSalesScoped($user) ? " AND o.customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '';
+    $ordScope = (isSalesScoped($user) ? " AND o.customer_id IN (SELECT id FROM customers WHERE owner_id = {$uid})" : '') . branchCustSql('o.customer_id', $user);
     $base = "o.status IN ('in_progress','completed','pending_contract')";
     $today = date('Y-m-d');
     $monthStart = date('Y-m-01');

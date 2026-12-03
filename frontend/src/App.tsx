@@ -14,7 +14,8 @@ import {
   VideoCameraOutlined,
   AppstoreOutlined,
 } from '@ant-design/icons'
-import { Alert, ConfigProvider, Dropdown, Form, Input, Modal, message } from 'antd'
+import { Alert, ConfigProvider, Dropdown, Form, Input, Modal, Select, Tag, message } from 'antd'
+import { canSwitchBranch, getBranchScope, getBranches, myBranchName, saveBranchInfo, setBranchScope } from './utils/branch'
 import zhCN from 'antd/locale/zh_CN'
 import { useEffect, useState } from 'react'
 import { LockOutlined, UserOutlined } from '@ant-design/icons'
@@ -142,6 +143,8 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
   const [companyName, setCompanyName] = useState('星选建材')
   const [perms, setPerms] = useState<Record<string, string[]> | null>(null)
   const role = localStorage.getItem('role') || ''
+  // me 接口回来后要重画一次顶部的分公司切换
+  const [, setBranchTick] = useState(0)
 
   useEffect(() => {
     api.get('listSettings').then((r) => {
@@ -160,6 +163,9 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
         if (Number(r.user?.must_change_pwd) === 1) setMustChangePwd(true)
         // 可改已锁定报价单（账号管理里开关）：每次进系统刷新一次，管理员开通后对方刷新页面就生效
         try { localStorage.setItem('can_edit_locked_quote', Number(r.user?.can_edit_locked_quote) === 1 ? '1' : '0') } catch { /* 写不进就算了 */ }
+        // 分公司：有哪些、我属于哪个、能不能切换
+        saveBranchInfo(r)
+        setBranchTick((n) => n + 1)
       })
       .catch(() => {})
   }, [])
@@ -232,7 +238,24 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
       menuItemRender={(item, dom) => (
         <a onClick={() => nav(item.path!)}>{dom}</a>
       )}
-      actionsRender={() => [<WorkPlanButton key="workplan" />]}
+      actionsRender={() => [
+        // 分公司（20261203）：管理员 / 财务可以切「全部 / 雅加达 / 三宝垄」，切完整页刷新，所有列表和工作台只算那一家；
+        // 其他账号只显示自己属于哪个分公司
+        canSwitchBranch() && getBranches().length > 1 ? (
+          <Select
+            key="branch"
+            size="small"
+            value={getBranchScope()}
+            style={{ width: 132 }}
+            popupMatchSelectWidth={false}
+            options={[{ value: 0, label: '全部分公司' }, ...getBranches().map((b) => ({ value: b.id, label: b.name }))]}
+            onChange={(v) => { setBranchScope(Number(v)); window.location.reload() }}
+          />
+        ) : myBranchName() && getBranches().length > 1 ? (
+          <Tag key="branch" color="blue" style={{ marginInlineEnd: 0 }}>{myBranchName()}</Tag>
+        ) : null,
+        <WorkPlanButton key="workplan" />,
+      ].filter(Boolean)}
       avatarProps={{
         size: 'small',
         title: name,

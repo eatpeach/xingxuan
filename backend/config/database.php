@@ -560,6 +560,28 @@ class Database
         if (!in_array('can_edit_locked_quote', $usCols, true)) {
             $pdo->exec("ALTER TABLE users ADD COLUMN can_edit_locked_quote INTEGER DEFAULT 0");
         }
+        // 20261203：分公司。供应商 / 商品库共享，客户及其商机、订单等按 customers.branch_id 隔开。见 includes/branch.php
+        // 现有数据全部归总部（id=1）。回滚：忽略这几列和 branches 表，并去掉 handler.php 里的 branchGuard()
+        $pdo->exec("CREATE TABLE IF NOT EXISTS branches (
+            id INTEGER PRIMARY KEY,
+            code TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            no_prefix TEXT NOT NULL DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        )");
+        $pdo->exec("INSERT OR IGNORE INTO branches (id, code, name, no_prefix) VALUES (1, 'JKT', '雅加达总部', '')");
+        $pdo->exec("INSERT OR IGNORE INTO branches (id, code, name, no_prefix) VALUES (2, 'SMG', '三宝垄分公司', 'SM')");
+        if (!in_array('branch_id', $usCols, true)) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN branch_id INTEGER NOT NULL DEFAULT 1");
+        }
+        if (!in_array('is_branch_manager', $usCols, true)) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN is_branch_manager INTEGER NOT NULL DEFAULT 0");
+        }
+        $custColsB = array_column($pdo->query("PRAGMA table_info(customers)")->fetchAll(), 'name');
+        if (!in_array('branch_id', $custColsB, true)) {
+            $pdo->exec("ALTER TABLE customers ADD COLUMN branch_id INTEGER NOT NULL DEFAULT 1");
+        }
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_customers_branch ON customers(branch_id)");
         // 20261127：税票登记。管理员 + 开了 can_tax_invoice 的账号能点「已开票 / 已收票」。
         // 上线那一刻之前已确认到账的老单统一算已处理（cutoff），财务想改还能逐个改。
         // 回滚：忽略此列和 tax_invoices / tax_invoice_logs 两张表即可，不影响别的功能

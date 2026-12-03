@@ -58,7 +58,10 @@ function _taxDefault(array $o, string $cutoff): array
 function handle_listTaxInvoices(PDO $pdo, array $input, array $user): void
 {
     $canOp = taxCanOperate($user);
-    $scope = $canOp ? '' : salesScopeSql($user, 'o.customer_id');
+    // 税票是雅加达财务统一做：能登记的人看全公司（管理员可用顶部的分公司切换缩小范围）；其他人只看本分公司自己客户的
+    $scope = $canOp
+        ? (isGlobalRole($user) ? branchCustSql('o.customer_id', $user) : '')
+        : salesScopeSql($user, 'o.customer_id') . branchCustSql('o.customer_id', $user);
     $cutoff = _taxCutoff($pdo);
 
     $orders = $pdo->query("SELECT o.id, o.no AS order_no, o.quote_id, o.total_amount, o.currency, o.supplier_name,

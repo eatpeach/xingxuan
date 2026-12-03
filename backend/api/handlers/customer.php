@@ -7,7 +7,9 @@ function handle_listCustomers(PDO $pdo, array $input, array $user): void
     // 上限 5000（20261126）：原来是 200，下拉框一次要拿全部客户；客户数一过 200，最老的那批就从下拉里消失了
     $size = pageInt($input['page_size'] ?? 20, 20, 1, 5000);
 
-    $where = 'c.id IS NOT NULL';
+    // 分公司隔离（20261203）：只列本分公司的客户；管理员按顶部切换的分公司
+    $bSql = branchColSql('c.branch_id', $user);
+    $where = 'c.id IS NOT NULL' . $bSql;
     $params = [];
     if ($kw !== '') {
         $where .= " AND (c.name LIKE ? OR c.phone LIKE ? OR c.company LIKE ? OR c.short_name LIKE ? OR c.code LIKE ?)";
@@ -54,10 +56,10 @@ function handle_listCustomers(PDO $pdo, array $input, array $user): void
     unset($r);
 
     // 两个页签各自的总数（不受当前筛选影响）
-    $stMine = $pdo->prepare("SELECT COUNT(*) FROM customers WHERE owner_id = ?");
+    $stMine = $pdo->prepare("SELECT COUNT(*) FROM customers c WHERE c.owner_id = ?{$bSql}");
     $stMine->execute([$uid]);
     $ret['mine_count'] = (int) $stMine->fetchColumn();
-    $ret['all_count'] = (int) $pdo->query("SELECT COUNT(*) FROM customers")->fetchColumn();
+    $ret['all_count'] = (int) $pdo->query("SELECT COUNT(*) FROM customers c WHERE 1=1{$bSql}")->fetchColumn();
 
     jsonOk($ret);
 }
@@ -129,6 +131,14 @@ function handle_createCasualQuote(PDO $pdo, array $input, array $user): void
     jsonOk(['quote_id' => $qid, 'quote_no' => $cqNo]);
 }
 
+/** 表单里指定的分公司：只认管理员 / 财务传的、且确实存在的；其他情况返回 0 */
+function _customerBranchInput(PDO $pdo, array $input, array $user): int
+{
+    $b = (int) ($input['branch_id'] ?? 0);
+    if (!$b || !isGlobalRole($user)) return 0;
+    return isset(branchList($pdo)[$b]) ? $b : 0;
+}
+
 function handle_getCustomer(PDO $pdo, array $input, array $user): void
 {
     $id = (int) ($input['id'] ?? 0);
@@ -178,6 +188,9 @@ function handle_createCustomer(PDO $pdo, array $input, array $user): void
     if (isset($input['tax_address'])) {
         $pdo->prepare("UPDATE customers SET tax_address = ? WHERE id = ?")->execute([trim((string) $input['tax_address']), $cid]);
     }
+    // 分公司（20261203）：谁录的归谁的分公司；管理员可以在表单里指定，没指定就按顶部切换的那家（没切 = 总部）
+    $pdo->prepare("UPDATE customers SET branch_id = ? WHERE id = ?")->execute([_customerBranchInput($pdo, $input, $user) ?: branchForNewRecord($user), $cid]);
+    $GLOBALS['XX_REQ_BRANCH'] = branchOfEntity($pdo, 'customer', $cid);   // 下面顺手建的询价 / 报价单号跟着这个分公司走
     opLog($pdo, 'customer', $cid, 'create', "{$code} {$name}", (int) $user['id']);
 
     // 快速报价：勾选「已报价」时直接建一条简化询价 + 报价记录
@@ -273,6 +286,14 @@ function handle_updateCustomer(PDO $pdo, array $input, array $user): void
     // 税卡地址：前端没传这个字段就不动它（别的入口改客户时不会被清空）
     if (isset($input['tax_address'])) {
         $pdo->prepare("UPDATE customers SET tax_address = ? WHERE id = ?")->execute([trim((string) $input['tax_address']), $id]);
+    }
+    // 只有管理员 / 财务能把客户划到另一个分公司（该客户的商机、订单会一起跟过去）
+    if ($b = _customerBranchInput($pdo, $input, $user)) {
+        $old = branchOfEntity($pdo, 'customer', $id);
+        if ($b !== $old) {
+            $pdo->prepare("UPDATE customers SET branch_id = ? WHERE id = ?")->execute([$b, $id]);
+            opLog($pdo, 'customer', $id, 'change_branch', "分公司 {$old} → {$b}", (int) $user['id']);
+        }
     }
     jsonOk(['id' => $id]);
 }

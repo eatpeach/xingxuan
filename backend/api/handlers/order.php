@@ -5,13 +5,15 @@
 
 function _nextOrderNo(PDO $pdo): string
 {
+    // 分公司前缀（20261203）：总部 SO…，三宝垄 SMSO…，各排各的流水
+    $head = branchNoPrefix($pdo) . 'SO';
     $datePart = date('Ymd');
-    $like = 'SO' . $datePart . '%';
+    $like = $head . $datePart . '%';
     $st = $pdo->prepare("SELECT no FROM orders WHERE no LIKE ? ORDER BY no DESC LIMIT 1");
     $st->execute([$like]);
     $last = (string) $st->fetchColumn();
-    $seq = $last ? (int) substr($last, strlen('SO' . $datePart)) + 1 : 1;
-    return 'SO' . $datePart . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
+    $seq = $last ? (int) substr($last, strlen($head . $datePart)) + 1 : 1;
+    return $head . $datePart . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
 }
 
 // ============ 成交状态 ============
@@ -88,7 +90,7 @@ function handle_setDealStatus(PDO $pdo, array $input, array $user): void
 
 function handle_listOrders(PDO $pdo, array $input, array $user): void
 {
-    $where = '1=1';
+    $where = '1=1' . branchCustSql('o.customer_id', $user);   // 分公司隔离（20261203）
     $params = [];
     if (!empty($input['status'])) {
         $where .= " AND o.status = ?";
@@ -192,7 +194,7 @@ function handle_listOrderSuppliers(PDO $pdo): void
 {
     $rows = $pdo->query("SELECT supplier_name, COUNT(*) AS cnt, COALESCE(SUM(total_amount),0) AS total
         FROM orders
-        WHERE supplier_name != ''
+        WHERE supplier_name != ''" . branchCustSql('customer_id') . "
         GROUP BY supplier_name
         ORDER BY cnt DESC")->fetchAll();
     jsonOk(['items' => $rows]);
@@ -734,7 +736,7 @@ function handle_listPendingPayments(PDO $pdo, array $input, array $user): void
                          LEFT JOIN orders o ON o.id = p.order_id
                          LEFT JOIN customers c ON c.id = o.customer_id
                          LEFT JOIN customer_quotes q ON q.id = o.quote_id
-                         WHERE p.status = 'pending'" . salesScopeSql($user, 'o.customer_id') . "
+                         WHERE p.status = 'pending'" . salesScopeSql($user, 'o.customer_id') . branchCustSql('o.customer_id', $user) . "
                          ORDER BY p.id DESC")->fetchAll();
     jsonOk(['items' => $rows]);
 }
@@ -762,7 +764,7 @@ function handle_listReceivables(PDO $pdo, array $input, array $user): void
                          LEFT JOIN customer_quotes q ON q.id = o.quote_id
                          WHERE o.status != 'cancelled'
                            -- 客户直付工厂：钱不经我们的手，不是我们的应收
-                           AND COALESCE(q.payment_channel, '') != 'factory'" . salesScopeSql($user, 'o.customer_id') . "
+                           AND COALESCE(q.payment_channel, '') != 'factory'" . salesScopeSql($user, 'o.customer_id') . branchCustSql('o.customer_id', $user) . "
                          ORDER BY o.id DESC")->fetchAll();
     $items = [];
     foreach ($rows as $r) {
@@ -794,7 +796,7 @@ function handle_listRefunds(PDO $pdo, array $input, array $user): void
         $params[] = (int) $input['order_id'];
     }
     // 销售只看自己客户的退款
-    $where .= salesScopeSql($user, 'o.customer_id');
+    $where .= salesScopeSql($user, 'o.customer_id') . branchCustSql('o.customer_id', $user);
     $st = $pdo->prepare("SELECT r.*, o.no AS order_no, o.currency, o.total_amount,
                                 c.name AS customer_name, c.short_name AS customer_short_name,
                                 u.name AS created_by_name, h.name AS handled_by_name
