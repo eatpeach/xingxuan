@@ -719,6 +719,10 @@ class Database
 
         // 客户报价单加 tax_included / tax_rate / currency 列（沿用自所选供应商报价）
         $qcols = array_column($pdo->query("PRAGMA table_info(customer_quotes)")->fetchAll(), 'name');
+        // 20261209：发票下方可改的三条条款（结算方式 / 交货期 / 交货地），见 handlers/doc_terms.php。回滚：忽略此列
+        if (!in_array('doc_terms', $qcols, true)) {
+            $pdo->exec("ALTER TABLE customer_quotes ADD COLUMN doc_terms TEXT DEFAULT ''");
+        }
         if (!in_array('tax_included', $qcols, true)) {
             $pdo->exec("ALTER TABLE customer_quotes ADD COLUMN tax_included INTEGER NOT NULL DEFAULT 1");
         }

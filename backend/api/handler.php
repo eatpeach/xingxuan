@@ -97,6 +97,7 @@ require_once __DIR__ . '/handlers/order.php';
 require_once __DIR__ . '/handlers/deal_confirm.php';
 require_once __DIR__ . '/handlers/tax_invoice.php';
 require_once __DIR__ . '/handlers/delivery_note.php';
+require_once __DIR__ . '/handlers/doc_terms.php';
 require_once __DIR__ . '/handlers/quote_append.php';
 require_once __DIR__ . '/handlers/translate.php';
 require_once __DIR__ . '/handlers/service_fee.php';
@@ -186,6 +187,7 @@ switch ($action) {
     case 'buildCustomerQuote':  handle_buildCustomerQuote($pdo, $input, $user); break;
     case 'sendCustomerQuote':   handle_sendCustomerQuote($pdo, $input, $user); break;
     case 'updateQuoteTerms':    handle_updateQuoteTerms($pdo, $input, $user); break;
+    case 'saveQuoteDocTerms':   handle_saveQuoteDocTerms($pdo, $input, $user); break;
     case 'updateQuoteItems':    handle_updateQuoteItems($pdo, $input, $user); break;
     case 'updateQuoteItemLeadTime': handle_updateQuoteItemLeadTime($pdo, $input, $user); break;
     case 'listQuoteRevisions':  handle_listQuoteRevisions($pdo, $input); break;

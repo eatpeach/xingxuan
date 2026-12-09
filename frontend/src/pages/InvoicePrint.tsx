@@ -1,7 +1,7 @@
 import { pctText } from '../utils/deposit'
 import React, { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { Button, Spin, message, Segmented } from 'antd'
+import { Alert, AutoComplete, Button, Form, Input, Modal, Spin, message, Segmented } from 'antd'
 import { DownloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import ItemTranslateModal from './inquiry/ItemTranslate'
@@ -16,6 +16,70 @@ import jsPDF from 'jspdf'
  * 发票（Invoice）打印 / 下载页 — 极简双语样式
  * 参考样式：顶部大字 INVOICE / BILL TO + PO 信息 / 简洁表格 / 蓝色 TOTAL 条 / 双语条款 / 左下 TRANSFER TO + 右下 HORMAT KAMI
  */
+/**
+ * 修改发票下方的三条条款（20261209）：结算方式 / 交货期 / 交货地。
+ * 只改这一张单；可以从常用写法里选，也可以自己写。运费那一条不在这里改（在商机的报价里改运费方式）。
+ */
+function DocTermsModal({ quoteId, value, customerAddress, onClose, onSaved }: {
+  quoteId: number
+  value: { payment: string; lead: string; place: string }
+  customerAddress: string
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [form] = Form.useForm()
+  const [saving, setSaving] = useState(false)
+  const opt = (list: string[]) => list.map((v) => ({ value: v }))
+  const submit = async () => {
+    const v = await form.validateFields()
+    setSaving(true)
+    try {
+      const r = await api.post('saveQuoteDocTerms', { quote_id: quoteId, ...v })
+      if ((r.untranslated || []).length) {
+        message.warning('已保存。有条款没能自动翻译成英文 / 印尼文，那两种语言的单据上这一条会先显示中文', 6)
+      } else {
+        message.success('条款已更新')
+      }
+      onSaved()
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Modal open title="修改条款（只改这一张单）" width={620} okText="保存" confirmLoading={saving} onOk={submit} onCancel={onClose} maskClosable={false}>
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 14 }}
+        message="可以从下拉里选常用写法，也可以直接自己写。英文、印尼文版会自动配好。清空 = 恢复默认。"
+      />
+      <Form form={form} layout="vertical" initialValues={value}>
+        <Form.Item name="payment" label="结算方式" extra="默认：付清全款后发货">
+          <AutoComplete
+            allowClear
+            options={opt(['付清全款后发货', '先付 30% 定金，发货前结清尾款', '先付 50% 定金，发货前结清尾款', '先付 30% 定金，货到结清尾款', '货到付款'])}
+          >
+            <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="例：先付 30% 定金，发货前结清尾款" />
+          </AutoComplete>
+        </Form.Item>
+        <Form.Item name="lead" label="交货期" extra="默认：现货">
+          <AutoComplete allowClear options={opt(['现货', '付款后 3 天内交货', '付款后 7 天内交货', '付款后 7-15 天内交货'])}>
+            <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="例：付款后 7 天内交货" />
+          </AutoComplete>
+        </Form.Item>
+        <Form.Item name="place" label="交货地" extra="默认：工厂自提。送到客户那里就写「送货到客户地址：」加上地址">
+          <AutoComplete
+            allowClear
+            options={opt(['工厂自提', ...(customerAddress ? [`送货到客户地址：${customerAddress}`] : []), '送货到客户指定地址'])}
+          >
+            <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="例：送货到客户地址：Jl. ..." />
+          </AutoComplete>
+        </Form.Item>
+      </Form>
+    </Modal>
+  )
+}
+
 export default function InvoicePrintPage({ service = false }: { service?: boolean }) {
   const { id } = useParams<{ id: string }>()
   // 服务费板块的发票也用这张打印页：数据从 getServiceInvoice 取（字段名和报价单一致），其余逻辑完全一样
@@ -23,6 +87,7 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
   const transKind = service ? 'service' : undefined
   const [loading, setLoading] = useState(true)
   const [data, setData] = useState<any>(null)
+  const [termsOpen, setTermsOpen] = useState(false)
   const [settings, setSettings] = useState<Record<string, string>>({})
   const [customer, setCustomer] = useState<any>(null)
   const [exporting, setExporting] = useState(false)
@@ -187,6 +252,24 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
     ['请于付款到期日前付清。', 'Please settle the payment before the due date.', 'Mohon dilunasi sebelum tanggal jatuh tempo.'],
     ['付款在银行账户收到后视为有效。', 'Payment is valid once received in our bank account.', 'Pembayaran dianggap sah setelah diterima di rekening bank.'],
   ]
+  // 20261209：结算方式 / 交货期 / 交货地 三条每张单可以单独改（存在 doc_terms，后端已配好英文 / 印尼文）。
+  // 按中文开头认是哪一条，所以即使系统设置里换过整套条款、调过顺序也能对上
+  let docTerms: Record<string, { cn: string; en?: string; id?: string }> = {}
+  try { docTerms = (typeof data.doc_terms === 'string' ? JSON.parse(data.doc_terms || '{}') : data.doc_terms) || {} } catch { /* 存坏了就当没改过 */ }
+  const DOC_TERM_KEYS: { key: string; cn: string; en: string; id: string }[] = [
+    { key: 'payment', cn: '结算方式：', en: 'Payment terms: ', id: 'Cara pembayaran: ' },
+    { key: 'lead', cn: '交货期：', en: 'Delivery: ', id: 'Waktu pengiriman: ' },
+    { key: 'place', cn: '交货地：', en: 'Place of delivery: ', id: 'Tempat penyerahan barang: ' },
+  ]
+  const period = (v: string, dot: string) => (/[。.!！]$/.test(v) ? v : v + dot)
+  terms = terms.map((t) => {
+    const k = DOC_TERM_KEYS.find((x) => String(t[0]).startsWith(x.cn))
+    const ov = k && docTerms[k.key]
+    if (!k || !ov?.cn) return t
+    // 英文 / 印尼文还没翻出来的，先显示中文，总比印一条不对的默认条款强
+    return [k.cn + period(ov.cn, '。'), ov.en ? k.en + period(ov.en, '.') : k.cn + ov.cn, ov.id ? k.id + period(ov.id, '.') : k.cn + ov.cn]
+  })
+  const docTermUntranslated = lang !== 'cn' && DOC_TERM_KEYS.some((k) => docTerms[k.key]?.cn && !(lang === 'en' ? docTerms[k.key]?.en : docTerms[k.key]?.id))
   const termText = (t: string[]) => (lang === 'cn' ? t[0] : lang === 'en' ? t[1] : t[t.length - 1])
 
   const exportPdf = async () => {
@@ -300,7 +383,28 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
           }}
           options={PRINT_LANGS.map((o) => ({ label: o.label, value: o.value }))}
         />
+        {!data.is_service && (
+          <Button size="large" onClick={() => setTermsOpen(true)}>修改条款</Button>
+        )}
       </div>
+      {docTermUntranslated && (
+        <div className="no-print" style={{ background: '#fffbe6', border: '1px solid #ffe58f', color: '#ad6800', padding: '8px 14px', textAlign: 'center', fontSize: 13 }}>
+          有条款还没翻译成当前语言，单据上这一条会显示中文。点「修改条款」重新保存一次可再翻译。
+        </div>
+      )}
+      {termsOpen && (
+        <DocTermsModal
+          quoteId={Number(id)}
+          value={{
+            payment: docTerms.payment?.cn || '付清全款后发货',
+            lead: docTerms.lead?.cn || '现货',
+            place: docTerms.place?.cn || '工厂自提',
+          }}
+          customerAddress={String(data.invoice_customer_address || data.customer_address || '').trim()}
+          onClose={() => setTermsOpen(false)}
+          onSaved={() => { setTermsOpen(false); reloadItems() }}
+        />
+      )}
 
       <div className="doc-paper" ref={paperRef}>
         {/* 抬头：左 主体 / 右 定位语 */}
