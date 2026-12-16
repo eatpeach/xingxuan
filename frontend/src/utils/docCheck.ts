@@ -1,4 +1,4 @@
-import { freightAllocate } from './freight.ts'
+import { FREIGHT_ALGO_NUDGE, freightAlgo, freightAllocate } from './freight.ts'
 
 /**
  * 单据出门前的金额自检（20261113，INV20261110001 少开事故之后加的）
@@ -35,17 +35,23 @@ export function checkQuoteDoc(data: any): string[] {
     problems.push(`明细金额合计 ${fmt(printed, cur)} 和总额 ${fmt(total, cur)} 对不上`)
   }
   const mode = data.freight_mode || 'collect'
+  // 按这张单子自己的分摊算法重算（老单子是算法 1，不能拿新算法去核）
+  const algo = freightAlgo(data.freight_algo)
   const re = freightAllocate(
     items.map((it) => ({ qty: Number(it.qty) || 0, price: Number(it.sell_price) || 0 })),
     mode === 'in_price' ? Number(data.freight_amount || 0) : 0,
     cur,
+    algo,
   )
   if (Math.abs(re.total - total) > tol) {
     problems.push(`按明细重新计算总额应为 ${fmt(re.total, cur)}，单据上是 ${fmt(total, cur)}`)
   }
   items.forEach((it, i) => {
     const { unit, amount } = docLine(data, it)
-    if (mode !== 'in_price' && Math.abs(unit * Number(it.qty) - amount) > tol) {
+    // 加进单价：算法 1 的尾差行本来就对不上，不查；算法 2 每行都必须对得上（实在凑不平留了尾差的那行，放宽到尾差那么多）
+    const tail = Math.abs(Number(it.freight_tail ?? re.lines[i]?.tail ?? 0))
+    const slack = mode !== 'in_price' ? 0 : algo >= FREIGHT_ALGO_NUDGE ? tail : Infinity
+    if (Math.abs(unit * Number(it.qty) - amount) > tol + slack) {
       problems.push(`第 ${i + 1} 行 单价 × 数量 ≠ 金额`)
     }
   })

@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { Alert, Button, Input, Modal, Space, Table, Typography, message } from 'antd'
 import { CarOutlined } from '@ant-design/icons'
 import { api } from '../../api'
-import { FREIGHT_MODE_OPTIONS, freightAllocate } from '../../utils/freight'
+import { FREIGHT_ALGO_CURRENT, FREIGHT_MODE_OPTIONS, freightAlgo, freightAllocate } from '../../utils/freight'
 import type { FreightMode } from '../../utils/freight'
 import { FreightPicker } from './DealTerms'
 import { canEditLockedQuote } from './QuoteAppend'
 
 /**
  * 对客报价页的运费设置（20261112）
- * 运费方式：到付 / 加进单价 / 我方承担。加进单价时按金额权重分摊，实时显示每行占比、分到运费、含运费单价、小计（含尾差）。
+ * 运费方式：到付 / 加进单价 / 我方承担。加进单价时按金额权重分摊，实时显示每行占比、分到运费、含运费单价、小计（凑不平时才有尾差）。
  * 锁定规则同改明细：报价单提交后只有管理员能改，且必须写原因。
  */
 
@@ -31,6 +31,7 @@ export default function QuoteFreightButton({ quote, locked, onDone }: { quote: a
   const [amount, setAmount] = useState(0)
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
+  const [savedAlgo, setSavedAlgo] = useState(FREIGHT_ALGO_CURRENT)
   const cur = quote?.currency || 'IDR'
   const isAdmin = localStorage.getItem('role') === 'admin'
   const canEdit = (!locked || isAdmin || canEditLockedQuote()) && quote?.status !== 'to_review'
@@ -40,6 +41,7 @@ export default function QuoteFreightButton({ quote, locked, onDone }: { quote: a
     setItems(r.data?.items || [])
     setMode((r.data?.freight_mode || 'collect') as FreightMode)
     setAmount(Number(r.data?.freight_amount || 0))
+    setSavedAlgo(freightAlgo(r.data?.freight_algo))
     setReason('')
     setOpen(true)
   }
@@ -48,6 +50,8 @@ export default function QuoteFreightButton({ quote, locked, onDone }: { quote: a
     items.map((it) => ({ qty: Number(it.qty) || 0, price: Number(it.sell_price) || 0 })),
     mode === 'in_price' ? amount : 0,
     cur,
+    // 能改的人看到的是保存后的结果（现行算法）；只能看的人看到的要和单据上印的一致（单子自己的算法）
+    canEdit ? FREIGHT_ALGO_CURRENT : savedAlgo,
   )
   const goodsCost = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.cost_price) || 0), 0)
   const margin = alloc.goods_total - goodsCost - (mode === 'absorb' ? amount : 0)
@@ -131,7 +135,7 @@ export default function QuoteFreightButton({ quote, locked, onDone }: { quote: a
                       <b>{money(cur, l?.subtotal || 0)}</b>
                       {l && Math.abs(l.tail) > 0.0001 && (
                         <div style={{ fontSize: 11, color: '#d46b08' }}>
-                          含尾差 {l.tail > 0 ? '+' : '−'}
+                          凑不平，含尾差 {l.tail > 0 ? '+' : '−'}
                           {money(cur, Math.abs(l.tail)).replace(/^(Rp|¥) /, '')}
                         </div>
                       )}

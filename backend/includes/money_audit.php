@@ -67,7 +67,8 @@ function moneyAudit(PDO $pdo, ?int $quoteId = null): array
             $res = freightAllocate(
                 array_map(fn ($it) => ['qty' => (float) $it['qty'], 'price' => (float) $it['sell_price']], $items),
                 $mode === 'in_price' ? (float) ($q['freight_amount'] ?? 0) : 0.0,
-                $cur
+                $cur,
+                freightAlgo($q['freight_algo'] ?? FREIGHT_ALGO_TAIL)   // 按这张单子自己的分摊算法核对，老单子不能拿新算法重算
             );
             if (abs($res['total'] - $total) > $tol) {
                 $add('quote_total', sprintf('报价总额 %s 和明细算出来的 %s 对不上（差 %s）',

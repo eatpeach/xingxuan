@@ -58,3 +58,47 @@ test('加进单价：某行小计被改坏 → 拦截', () => {
   }
   assert.ok(checkQuoteDoc(q).length > 0)
 })
+
+// ---------- 运费分摊算法版本（20261216）：老单子按算法 1 核，新单子按算法 2 核 ----------
+
+const freightItems = (rows: number[][]) => rows.map(([qty, sell_price, price_with_freight, line_total, freight_tail]) => ({ qty, sell_price, price_with_freight, line_total, freight_tail }))
+
+test('老单子（没有 freight_algo）：尾差那行 单价 × 数量 ≠ 金额，照旧放行', () => {
+  // 3 × 33,333 + 运费 10,000：含运费单价 36,666，小计 109,999（含尾差 1）
+  const q = { currency: 'IDR', total: 109999, freight_mode: 'in_price', freight_amount: 10000, status: 'sent', items: freightItems([[3, 33333, 36666, 109999, 1]]) }
+  assert.deepEqual(checkQuoteDoc(q), [])
+  // 尾差很大的老单子也不拦（旧算法本来就这样）
+  const big = {
+    currency: 'IDR', total: 10470000, freight_mode: 'in_price', freight_amount: 1300000, status: 'sent',
+    items: freightItems([[200, 25000, 28544, 5708743, -57], [1, 1100000, 1255943, 1255943, 0], [1, 590000, 673642, 673642, 0], [25, 24000, 27402, 685050, 0],
+      [2, 40000, 45671, 91342, 0], [500, 2700, 3083, 1541500, 0], [30, 5800, 6622, 198660, 0], [60, 4600, 5252, 315120, 0]]),
+  }
+  assert.deepEqual(checkQuoteDoc(big), [])
+})
+
+test('新单子（算法 2）：每行都对得上 → 通过', () => {
+  const q = {
+    currency: 'IDR', total: 10470000, freight_mode: 'in_price', freight_amount: 1300000, status: 'sent', freight_algo: 2,
+    items: freightItems([[200, 25000, 28544, 5708800, 0], [1, 1100000, 1255944, 1255944, 0], [1, 590000, 673642, 673642, 0], [25, 24000, 27402, 685050, 0],
+      [2, 40000, 45672, 91344, 0], [500, 2700, 3083, 1541500, 0], [30, 5800, 6622, 198660, 0], [60, 4600, 5251, 315060, 0]]),
+  }
+  assert.deepEqual(checkQuoteDoc(q), [])
+})
+
+test('新单子（算法 2）：某行 单价 × 数量 ≠ 金额 → 拦截', () => {
+  // 第一行小计被改成旧算法的 5,708,743（少 57），最后一行多 57，合计还是对的——合计查不出来，逐行才查得出来
+  const q = {
+    currency: 'IDR', total: 10470000, freight_mode: 'in_price', freight_amount: 1300000, status: 'sent', freight_algo: 2,
+    items: freightItems([[200, 25000, 28544, 5708743, 0], [1, 1100000, 1255944, 1255944, 0], [1, 590000, 673642, 673642, 0], [25, 24000, 27402, 685050, 0],
+      [2, 40000, 45672, 91344, 0], [500, 2700, 3083, 1541500, 0], [30, 5800, 6622, 198660, 0], [60, 4600, 5251, 315117, 0]]),
+  }
+  const p = checkQuoteDoc(q)
+  assert.ok(p.some((x) => x.includes('第 1 行 单价 × 数量 ≠ 金额')), p.join(' | '))
+})
+
+test('新单子（算法 2）：实在凑不平、留了尾差的那行 → 通过', () => {
+  // 只有一行 3 个，运费 10,000 除不尽，后端留尾差 1 并记在 freight_tail 上
+  const q = { currency: 'IDR', total: 109999, freight_mode: 'in_price', freight_amount: 10000, status: 'sent', freight_algo: 2, items: freightItems([[3, 33333, 36666, 109999, 1]]) }
+  assert.deepEqual(checkQuoteDoc(q), [])
+})
+

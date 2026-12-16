@@ -303,7 +303,7 @@ export default function EditQuoteItemsButton({
                         <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{fmt2(l?.subtotal || 0)}</strong>
                         {l && Math.abs(l.tail) > 0.0001 && (
                           <div style={{ fontSize: 11, color: '#d46b08' }}>
-                            含尾差 {l.tail > 0 ? '+' : '−'}{fmt2(Math.abs(l.tail)).replace(/^(Rp|¥) /, '')}
+                            凑不平，含尾差 {l.tail > 0 ? '+' : '−'}{fmt2(Math.abs(l.tail)).replace(/^(Rp|¥) /, '')}
                           </div>
                         )}
                       </div>

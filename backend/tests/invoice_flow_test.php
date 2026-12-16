@@ -116,6 +116,9 @@ $ok('报价总额 = 10,490,000', abs((float) $q()['total'] - 10490000) < 1, (str
 $ok('订单金额同步', abs((float) $order()['total_amount'] - 10490000) < 1);
 $sum = (float) $pdo->query("SELECT SUM(line_total) FROM customer_quote_items WHERE quote_id = 1")->fetchColumn();
 $ok('各行含运费小计合计 = 总额', abs($sum - 10490000) < 1, (string) $sum);
+$ok('重算后记下分摊算法版本 2', (int) $q()['freight_algo'] === 2, (string) $q()['freight_algo']);
+$brokenRows = fn (int $qid) => (int) $pdo->query("SELECT COUNT(*) FROM customer_quote_items WHERE quote_id = {$qid} AND ABS(price_with_freight * qty - line_total) > 0.001")->fetchColumn();
+$ok('每一行 含运费单价 × 数量 = 小计', $brokenRows(1) === 0);
 $ok('旧发票作废、开票金额清空', $q()['invoice_no'] === '' && $q()['invoice_amount'] === null);
 $r = $call('handle_issueInvoice', ['id' => 1, 'payment_channel' => 'company']);
 $ok('重开金额 = 10,490,000', abs((float) $q()['invoice_amount'] - 10490000) < 1, (string) $q()['invoice_amount']);
@@ -141,6 +144,35 @@ $call('handle_updateQuoteItems', ['quote_id' => 1, 'items' => $items, 'reason' =
 $pdo->exec("UPDATE customer_quotes SET total = total - 100000 WHERE id = 1");
 $r = $call('handle_issueInvoice', ['id' => 1, 'payment_channel' => 'company']);
 $ok('报价总额和明细对不上时开票被拒绝', empty($r['success']), json_encode($r, JSON_UNESCAPED_UNICODE));
+
+echo "9b. 运费分摊算法版本：老单子按老算法核对，重算后才升到现行算法\n";
+// 模拟上线前做的老单子：明细是按算法 1 存的（尾差在金额最大那行的小计里），freight_algo 没写、用迁移给的默认值
+$oldRows = [[200, 25000], [1, 1100000], [1, 590000], [25, 24000], [2, 40000], [500, 2700], [30, 5800], [60, 4600]];
+$oldAlloc = freightAllocate(array_map(fn ($x) => ['qty' => $x[0], 'price' => $x[1]], $oldRows), 1300000, 'IDR', FREIGHT_ALGO_TAIL);
+$pdo->exec("INSERT INTO inquiries (id, no, customer_id, title, status, created_by, owner_id, tax_included, tax_rate, currency) VALUES (2, 'T-INQ2', 1, '老单子', 'quoted', 102, 102, 0, 0.11, 'IDR')");
+$pdo->exec("INSERT INTO customer_quotes (id, no, inquiry_id, customer_id, status, total, tax_included, tax_rate, currency, freight_mode, freight_amount) VALUES (2, 'T-Q2', 2, 1, 'sent', {$oldAlloc['total']}, 0, 0.11, 'IDR', 'in_price', 1300000)");
+$insOld = $pdo->prepare("INSERT INTO customer_quote_items (quote_id, inquiry_item_id, product_name, unit, qty, cost_price, sell_price, freight_alloc, price_with_freight, line_total, freight_tail) VALUES (2, ?, ?, '件', ?, ?, ?, ?, ?, ?, ?)");
+foreach ($oldRows as $i => $x) {
+    $pdo->exec("INSERT INTO inquiry_items (id, inquiry_id, line_no, product_name, qty) VALUES (" . (200 + $i) . ", 2, " . ($i + 1) . ", '货品" . ($i + 1) . "', {$x[0]})");
+    $l = $oldAlloc['lines'][$i];
+    $insOld->execute([200 + $i, '货品' . ($i + 1), $x[0], $x[1], $x[1], $l['alloc'], $l['price_with_freight'], $l['subtotal'], $l['tail']]);
+}
+$q2 = fn () => $pdo->query("SELECT * FROM customer_quotes WHERE id = 2")->fetch();
+$ok('老单子的算法版本默认是 1', (int) $q2()['freight_algo'] === 1, var_export($q2()['freight_algo'], true));
+$ok('老单子确实有一行 单价 × 数量 ≠ 小计（尾差 -57 在第一行）', $brokenRows(2) === 1 && abs($oldAlloc['lines'][0]['tail'] + 57) < 0.001);
+$ok('老单子对账 0 异常（按算法 1 核对，不误报）', count(moneyAudit($pdo, 2)) === 0, json_encode(moneyAudit($pdo, 2), JSON_UNESCAPED_UNICODE));
+$pdo->exec("UPDATE customer_quotes SET freight_algo = 2 WHERE id = 2");
+$ok('反证：同一张老单子要是按算法 2 核对，就会被误报「小计不一致」', in_array('line_total', array_column(moneyAudit($pdo, 2), 'code'), true));
+$pdo->exec("UPDATE customer_quotes SET freight_algo = 1 WHERE id = 2");
+quoteApplyFreight($pdo, 2);     // 改运费 / 改明细保存时都会走到这里
+$ok('重算后升到算法 2', (int) $q2()['freight_algo'] === 2);
+$ok('重算后每一行 含运费单价 × 数量 = 小计', $brokenRows(2) === 0);
+$ok('重算后总额不变 = 10,470,000', abs((float) $q2()['total'] - 10470000) < 0.001, (string) $q2()['total']);
+$sum2 = (float) $pdo->query("SELECT SUM(line_total) FROM customer_quote_items WHERE quote_id = 2")->fetchColumn();
+$ok('重算后各行小计合计 = 总额', abs($sum2 - 10470000) < 0.001, (string) $sum2);
+$fr2 = (float) $pdo->query("SELECT SUM(freight_alloc) FROM customer_quote_items WHERE quote_id = 2")->fetchColumn();
+$ok('重算后各行运费合计正好 = 1,300,000', abs($fr2 - 1300000) < 0.001, (string) $fr2);
+$ok('重算后对账 0 异常', count(moneyAudit($pdo, 2)) === 0, json_encode(moneyAudit($pdo, 2), JSON_UNESCAPED_UNICODE));
 
 echo "10. 服务费板块：单独开票，不进建材的任何统计\n";
 $ordersBefore = $pdo->query("SELECT COUNT(*) || '/' || COALESCE(SUM(total_amount), 0) FROM orders")->fetchColumn();

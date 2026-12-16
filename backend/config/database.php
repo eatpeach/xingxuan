@@ -1039,6 +1039,8 @@ class Database
             'freight_mode' => "TEXT DEFAULT 'collect'",
             'freight_amount' => 'REAL DEFAULT 0',
             'payment_account_id' => 'INTEGER',
+            // 运费分摊算法版本（20261216）：存量单子都是 1（尾差进小计），重算时由 quoteApplyFreight 升到现行版。见 includes/freight.php
+            'freight_algo' => 'INTEGER DEFAULT 1',
         ] as $col => $ddl) {
             if (!in_array($col, $qcols2, true)) $pdo->exec("ALTER TABLE customer_quotes ADD COLUMN {$col} {$ddl}");
         }
