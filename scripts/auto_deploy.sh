@@ -70,4 +70,4 @@ else
     echo "[$(date '+%F %T')] ✗ $NEW 上线失败，线上仍是 $(git rev-parse --short HEAD)。原因：" >> "$LOG"
     grep -E '✗|error|Error|fatal' "$BK_DIR/.auto_deploy_last.out" | head -5 | sed 's/^/    /' >> "$LOG"
 fi
-# 自检记录：20261216 连续两次自动上线验证通过（第 1 次）
+# 自检记录：20261216 连续两次自动上线验证通过（第 2 次）
