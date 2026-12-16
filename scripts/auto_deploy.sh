@@ -21,6 +21,35 @@ exec 9>"/tmp/xingxuan-auto-deploy.lock"
 flock -n 9 || exit 0
 
 git fetch -q origin 2>/dev/null || exit 0          # GitHub 偶尔连不上，下一分钟再试
+
+# ---- 受信任成员的改动（20261216）----
+# 老板记不得仓库所在 GitHub 账号的网页登录方式，没法在网页上把同事加成协作者。
+# 变通：同事把仓库 fork 到自己账号，改完推到自己 fork 的 main；服务器每分钟来看一眼，
+# 只要他的 main 是「在我们最新 main 的基础上往前加了提交」（能直接接上、没有分叉），就替他推进正式仓库，
+# 接着走下面正常的自动上线（先测试、先备份）。分叉了（他没先同步最新代码）就不动，记日志等他同步后再推。
+# 信任名单不在仓库里（公开仓库不写人名）：备份目录下的 trusted_forks.txt，一行一个 fork 地址，# 开头是注释。
+# 取消某人的权限：删掉他那一行。
+TRUSTED="$BK_DIR/trusted_forks.txt"
+if [ -f "$TRUSTED" ]; then
+    while IFS= read -r url; do
+        url="$(echo "$url" | sed 's/#.*//' | tr -d '[:space:]')"
+        [ -n "$url" ] || continue
+        echo "$url" | grep -Eq '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$' || continue
+        git fetch -q "$url" main 2>/dev/null || continue
+        THEIRS="$(git rev-parse FETCH_HEAD 2>/dev/null)" || continue
+        git merge-base --is-ancestor "$THEIRS" origin/main 2>/dev/null && continue      # 没有新东西
+        SEEN="$BK_DIR/.fork_seen_$(echo "$url" | md5sum | cut -c1-12)"
+        if git merge-base --is-ancestor origin/main "$THEIRS" 2>/dev/null; then
+            if git push -q origin "$THEIRS:refs/heads/main" 2>/dev/null; then
+                echo "[$(date '+%F %T')] 收下 $url 的改动 $(git rev-parse --short "$THEIRS")（$(git log --format='%an: %s' -1 "$THEIRS" | cut -c1-80)）" >> "$LOG"
+                git fetch -q origin 2>/dev/null || true
+            fi
+        elif [ "$(cat "$SEEN" 2>/dev/null)" != "$THEIRS" ]; then
+            echo "[$(date '+%F %T')] 没收 $url 的 $(git rev-parse --short "$THEIRS")：它不是在最新代码上改的（要先同步上游 main 再推）" >> "$LOG"
+            echo "$THEIRS" > "$SEEN"
+        fi
+    done < "$TRUSTED"
+fi
 NEW="$(git rev-parse --short origin/main 2>/dev/null)" || exit 0
 OLD="$(git rev-parse --short HEAD)"
 [ "$NEW" = "$OLD" ] && exit 0
