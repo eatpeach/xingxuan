@@ -60,7 +60,9 @@ git merge-base --is-ancestor HEAD origin/main 2>/dev/null || {
 [ "$(cat "$FAILED" 2>/dev/null)" = "$NEW" ] && exit 0
 
 echo "[$(date '+%F %T')] 发现新版本 $OLD -> $NEW（$(git log --format='%an: %s' -1 origin/main | cut -c1-80)），开始上线" >> "$LOG"
-if bash deploy.sh > "$BK_DIR/.auto_deploy_last.out" 2>&1; then
+# 9>&- ：别把锁文件的句柄传给 deploy.sh。它会重启 PHP-FPM / nginx，这些常驻进程一旦继承了句柄，
+# 锁就永远不放，之后每分钟的检查都会以为「上一次还没跑完」而跳过（20261216 第一次上线后就卡在这）
+if bash deploy.sh 9>&- > "$BK_DIR/.auto_deploy_last.out" 2>&1; then
     rm -f "$FAILED"
     echo "[$(date '+%F %T')] ✓ 已上线 $(git rev-parse --short HEAD)" >> "$LOG"
 else
