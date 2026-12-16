@@ -323,6 +323,17 @@ bash deploy.sh
 `deploy.sh` 的步骤：跑后端测试（不过就不上线）→ **上线前自动备份** → `git pull` → 校验 dist 就位 →
 seed 横幅图 → 修 `backend/data` `backend/storage` 写权限 → reload nginx → **重启 PHP-FPM**。
 
+### 🟢 自动上线（2026-12-16 起）：推到 main 就上线，不用登服务器
+
+服务器每分钟看一次 GitHub（`scripts/auto_deploy.sh`，root 的 crontab）。**`main` 上有新提交，一分钟内自动跑 `deploy.sh` 上线**
+（照样先跑测试、先备份数据库、记上线历史）。所以：
+
+- **`git push` 到 main = 上线**。没做完、没 build、没自测的东西不要推到 main。
+- 推完等 1~2 分钟，对比线上 `index.html` 里的 `assets/index-*.js` 文件名和本地 `frontend/dist/index.html` 是否一致，一致就是上线了。
+- 测试没过 / 上线失败：线上保持旧版本不动，这个版本不会反复重试；修好再推一次新提交即可。
+- 改坏了：最快的办法是 `git revert <那次提交>` 再推（一分钟后线上自动恢复）。服务器上的 `rollback.sh` 只有有服务器权限的人能用。
+- 有服务器权限的人仍可手动 `bash deploy.sh`，两种方式不冲突。
+
 ### 🔴 上线前自动备份 + 回退（2026-12-16，老板要求）
 
 现在不止一个人（不止一个 Claude）能改这个系统，所以**每次 `bash deploy.sh` 都会先备份，备份失败就不上线**：
