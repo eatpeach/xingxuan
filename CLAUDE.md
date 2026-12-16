@@ -320,8 +320,30 @@ Vite 根本没把它打进 bundle。商机详情页看报价走的是
 bash deploy.sh
 ```
 
-`deploy.sh` 共 6 步：`git pull` → 校验 dist 就位 → seed 横幅图 →
-修 `backend/data` `backend/storage` 写权限 → reload nginx → **重启 PHP-FPM**。
+`deploy.sh` 的步骤：跑后端测试（不过就不上线）→ **上线前自动备份** → `git pull` → 校验 dist 就位 →
+seed 横幅图 → 修 `backend/data` `backend/storage` 写权限 → reload nginx → **重启 PHP-FPM**。
+
+### 🔴 上线前自动备份 + 回退（2026-12-16，老板要求）
+
+现在不止一个人（不止一个 Claude）能改这个系统，所以**每次 `bash deploy.sh` 都会先备份，备份失败就不上线**：
+
+- **数据库**：整库备份到网站目录之外的备份目录，文件名 `predeploy-<时间>-<上线前的代码版本>.db.gz`，保留 90 天。
+  另外还有每 3 小时一次的定时备份（`scripts/db_backup.sh`，crontab 里）。
+- **代码**：本来就在 git 里。每次上线「从哪个版本到哪个版本、谁提交的、从哪个 IP 上的线、对应哪份数据库备份」
+  记在备份目录的 `deploy_history.log`。
+
+改坏了怎么退（在服务器项目根目录，root）：
+
+```bash
+bash scripts/rollback.sh                       # 看最近 10 次上线记录
+bash scripts/rollback.sh code <版本号>         # 只退代码（绝大多数情况只需要这个）
+bash scripts/rollback.sh db <备份文件> --yes   # 退数据库：会丢掉那之后录的所有单子，先问老板
+```
+
+退完代码**必须马上在仓库里 `git revert` 那次提交并推送**，否则下一个人 `deploy.sh` 又把它带回来。
+
+**不要绕过 `deploy.sh`**（不要在服务器上手动 `git pull`、不要直接改服务器上的文件）：绕过去就没有备份、没有记录。
+做大的数据改动（批量改历史数据、删数据）前，除了自动备份，仍然要先给老板一份「会改哪些」的清单，老板点头再执行。
 
 🔴 **只 `git pull` 不重启 PHP-FPM 是不够的**：OPcache 会缓存旧的 `handler.php`，
 **新加的 action 会报「未知 action」**，看起来像代码没生效。
@@ -427,6 +449,15 @@ git push
 只 `git add` 自己的文件。**`dist` 由后落地的那个人统一 build 一次**，
 否则会把别人的半成品打进包。
 
+🔴 **多人各自在自己电脑上改时（2026-12-16 起有第二位成员用自己的 Claude 改这个系统）**：
+
+- **动手前、提交前都先 `git pull --rebase`**。别人可能刚推过。
+- **`frontend/dist` 一定会冲突**（每次 build 文件名都变）。冲突时不要手工合并 dist：
+  先把源码（`frontend/src`、`backend`）合好，然后**重新 `npm run build`**，用新 build 的 dist 整个覆盖，再提交。
+- 推送被拒（non-fast-forward）时**绝不 `git push --force`**：那会把别人的提交抹掉。pull、合并、重新 build、再推。
+- 提交信息写清楚改了什么、为什么（老板和另一位成员要靠它知道系统变了什么）。
+- 上线只走 `bash deploy.sh`（见上面的「上线前自动备份 + 回退」）。
+
 ## 协作偏好（重要）
 
 如果你是新接手的 Claude Code 助手，遵循这些偏好：
@@ -513,6 +544,37 @@ git push
 - 供应商 Excel 导入（vendorImportProductsExcel）支持「图片链接」列自动下载入库；
   模板见会话产物，表头按 aliasMap 包含式匹配，images 别名必须排在 name 前
   （name 的别名含「商品」会抢先匹配「商品图片」）
+
+### H. 2026-11 ~ 12 新增的模块（接手必读，都是容易改坏的地方）
+
+**1. 分公司隔离（2026-12-03）—— 最容易改出事故的一块，先读 `backend/includes/branch.php` 顶部注释**
+
+- 雅加达总部（branch 1）和三宝垄分公司（branch 2）。**供应商、商品库全公司共享；客户及跟着客户走的一切
+  （商机、报价、订单、收款、发票、送货单、进线、工作计划）按 `customers.branch_id` 隔开**，互相看不到。
+- 管理员 / 财务看全公司，页面右上角可切「全部 / 雅加达 / 三宝垄」（前端放在 `X-Branch` 请求头里）。
+  其他账号锁死在 `users.branch_id`。`users.is_branch_manager = 1` 是分公司负责人：本分公司内不受「销售只算自己客户」限制。
+- 两道闸，**新加接口时两道都要想**：
+  1. 列表 / 统计类：SQL 里必须拼 `branchCustSql()` / `branchColSql()` / `branchUserSql()`，否则会把另一个分公司的数据列出来；
+  2. 按 id 取 / 改单条：把 action 登记到 `BRANCH_ID_ENTITY`（入参叫 `customer_id` / `inquiry_id` / `quote_id` / `order_id` 的会自动查）。
+- 单号前缀：三宝垄是 `SMXQ` / `SMBJ` / `SMSO`、送货单 `SM-`；发票号、客户编号全公司统一。生成单号一律走现有的 `nextNo()` 系列。
+- 税票登记是雅加达统一做的，`listTaxInvoices` / `markTaxInvoice` 故意不过分公司这道闸。
+- 改完用 `backend/tests/_call.php` 在库的副本上验证：拿一个三宝垄账号去调雅加达的数据，必须 403。
+
+**2. 确认到账才算成交（11-12）**：`orders.deal_confirmed_at` 非空才是成交，统计口径统一用 `dealWonSql()`，不要手写。
+
+**3. 报价单锁定（11-12 / 11-26）**：发出、开单后锁定；管理员和 `users.can_edit_locked_quote = 1` 的账号能改（要写原因、留修改记录）。
+从对比表「重新生成报价单」会连订单、发票一起删，只许管理员。
+
+**4. 税票登记（11-27）**：`handlers/tax_invoice.php`。客户侧 / 供应商侧两个清单，只点按钮不填号；
+上线时间之前的老单统一算已处理；对私付款默认无需开票；登记后金额变了提示重开。
+
+**5. 送货单 SURAT JALAN（12-01）**：`handlers/delivery_note.php` + `DeliveryNotePrint.tsx`。手动点才生成，
+一张订单可多张；单子上**绝不带价格 / 成本 / 供应商**；分页是自己量高度装的（每页带表头、签字栏不拆）。
+
+**6. 发票下方可改条款（12-09）**：`handlers/doc_terms.php`。结算方式 / 交货期 / 交货地 按单存在 `customer_quotes.doc_terms`，
+常用写法固定译法，自由文本走 AI 翻译。
+
+**7. 备份 / 删除保护（11-25）**：删客户、删供应商有保护（名下有单不许删）；数据库定时备份见上面部署一节。
 
 ### F. 数据操作规范
 

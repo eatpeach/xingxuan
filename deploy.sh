@@ -4,6 +4,10 @@
 
 set -e
 
+# 整个脚本包在 main() 里：bash 是边读边执行的，git pull 把 deploy.sh 自己换掉时，
+# 不包起来会从新文件的半中间接着跑，出什么事都不奇怪。包起来 = 先整个读进内存再执行。
+main() {
+
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
@@ -18,6 +22,37 @@ if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     echo "  ✓ 测试全部通过"
 fi
 rm -rf "$TEST_DIR"
+
+# 上线前自动备份（20261216，老板要求：现在不止一个人能改系统，谁上线之前都必须先留一份能退回去的）
+#   数据库：整库备份到网站目录之外，文件名带上线前的代码版本号，保留 90 天
+#   代码：本来就在 git 里，这里把「从哪个版本上到哪个版本、谁提交的」记进 deploy_history.log
+# 备份失败就不上线。退回去的办法：bash scripts/rollback.sh
+echo "[备份] 上线前自动备份..."
+BK_DIR="${XX_BACKUP_DIR:-/www/xingxuan-db-backup}"
+DB_FILE="${XX_DB_PATH:-$PROJECT_DIR/backend/data/xingxuan.db}"
+OLD_REV="$(git rev-parse --short HEAD)"
+NEW_REV="$(git rev-parse --short '@{u}' 2>/dev/null || echo '?')"
+BK_OUT="(无)"
+if [ -f "$DB_FILE" ]; then
+    STAMP="$(date +%Y%m%d-%H%M%S)"
+    BK_TMP="$BK_DIR/.predeploy-$STAMP.db"
+    BK_OUT="$BK_DIR/predeploy-$STAMP-$OLD_REV.db.gz"
+    # 必须用 www 身份：root 去读会把 -wal/-shm 变成 root 的，网站就写不了库了
+    AS_WWW=""; id www >/dev/null 2>&1 && [ "$(id -u)" = "0" ] && AS_WWW="sudo -u www"
+    $AS_WWW mkdir -p "$BK_DIR"
+    $AS_WWW sqlite3 "$DB_FILE" ".timeout 20000" ".backup '$BK_TMP'" \
+        || { echo "  ✗ 数据库备份失败，已停止上线（代码没动）"; rm -f "$BK_TMP"; exit 1; }
+    [ "$($AS_WWW sqlite3 "$BK_TMP" 'PRAGMA integrity_check;' | head -1)" = "ok" ] \
+        || { echo "  ✗ 备份校验没通过，已停止上线（代码没动）"; rm -f "$BK_TMP"; exit 1; }
+    $AS_WWW sh -c "gzip -c '$BK_TMP' > '$BK_OUT' && chmod 600 '$BK_OUT'" && rm -f "$BK_TMP"
+    find "$BK_DIR" -name 'predeploy-*.db.gz' -mtime +90 -delete 2>/dev/null || true
+    echo "  ✓ 数据库已备份：$BK_OUT"
+else
+    echo "  - 没找到数据库文件，跳过备份（不是正式环境？）"
+fi
+AUTHORS="$(git log --format='%an' "$OLD_REV..@{u}" 2>/dev/null | sort -u | paste -sd, - || true)"
+echo "[$(date '+%F %T')] $OLD_REV -> $NEW_REV | 提交人: ${AUTHORS:-无新提交} | 来自: $(echo "${SSH_CLIENT:-本机}" | cut -d" " -f1) | 备份: $BK_OUT" >> "$BK_DIR/deploy_history.log" 2>/dev/null || true
+echo "  ✓ 代码版本 $OLD_REV → $NEW_REV 已记入 deploy_history.log"
 
 echo "[1/6] git pull 拉最新代码..."
 git pull --ff-only
@@ -60,3 +95,6 @@ done
 
 echo ""
 echo "部署完成。访问：https://$(grep -m1 server_name /www/server/panel/vhost/nginx/*.conf 2>/dev/null | head -1 | awk '{print $2}' | tr -d ';' || echo 'your-domain')"
+
+}
+main "$@"; exit
