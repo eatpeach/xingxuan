@@ -13,6 +13,7 @@ import {
   LogoutOutlined,
   VideoCameraOutlined,
   AppstoreOutlined,
+  BarChartOutlined,
 } from '@ant-design/icons'
 import { Alert, ConfigProvider, Dropdown, Form, Input, Modal, Select, Tag, message } from 'antd'
 import { canSwitchBranch, getBranchScope, getBranches, myBranchName, saveBranchInfo, setBranchScope } from './utils/branch'
@@ -46,6 +47,9 @@ import ShelfHomePage from './pages/shelf/ShelfHome'
 import ShelfProductPage from './pages/shelf/ShelfProduct'
 import ShelfCategoryPage from './pages/shelf/ShelfCategory'
 import LiveBoardPage from './pages/LiveBoard'
+import WeeklyReportPage from './pages/WeeklyReport'
+import TrackPage from './pages/TrackPage'
+import DrivePage from './pages/DrivePage'
 import WorkPlanButton from './components/WorkPlanButton'
 import logoWhite from './assets/logo-white.png'
 import { MODULES } from './roles'
@@ -220,6 +224,7 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
         path: '/admin',
         routes: [
           { path: '/admin/dashboard', name: '工作台', icon: <DashboardOutlined /> },
+          { path: '/admin/weekly', name: '周报', icon: <BarChartOutlined /> },
           { path: '/admin/leads', name: '进线跟进', icon: <FireOutlined /> },
           { path: '/admin/customers', name: '客户管理', icon: <TeamOutlined /> },
           { path: '/admin/inquiries', name: '商机管理', icon: <FileSearchOutlined /> },
@@ -289,6 +294,7 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
       <Routes>
         <Route path="/" element={<Navigate to="/admin/dashboard" replace />} />
         <Route path="dashboard" element={<DashboardPage />} />
+        <Route path="weekly" element={<WeeklyReportPage />} />
         <Route path="leads" element={<LeadsPage />} />
         <Route path="customers" element={<CustomersPage />} />
         <Route path="suppliers" element={<SuppliersPage />} />
@@ -338,6 +344,9 @@ export default function App() {
         {/* 公开路由（无需登录） */}
         <Route path="/p/quote/:token" element={<PublicQuotePage />} />
         <Route path="/p/inquiry" element={<PublicInquiryPage />} />
+        {/* 客户进度页 / 司机发货页（20261218）：免登录，凭 token */}
+        <Route path="/p/track/:token" element={<TrackPage />} />
+        <Route path="/p/drive/:token" element={<DrivePage />} />
         <Route path="/quotes/:id/print" element={<QuotePrintPage />} />
         <Route path="/quotes/:id/invoice" element={<InvoicePrintPage />} />
         <Route path="/service-fees/:id/print" element={<InvoicePrintPage service />} />

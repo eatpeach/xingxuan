@@ -159,6 +159,7 @@ const BRANCH_KEY_ENTITY = [
     'quote_id' => 'quote',
     'order_id' => 'order',
     'lead_id' => 'lead',
+    'shipment_id' => 'shipment',   // 发货跟踪（20261218）
 ];
 
 /** 入参叫 id 的：看是哪个接口，才知道它是什么的 id */
@@ -213,6 +214,7 @@ function branchOfEntity(PDO $pdo, string $entity, int $id): int
         'service_invoice' => "SELECT c.branch_id FROM service_invoices s JOIN customers c ON c.id = s.customer_id WHERE s.id = ?",
         'lead' => "SELECT u.branch_id FROM leads l JOIN users u ON u.id = l.owner_id WHERE l.id = ?",
         'work_plan' => "SELECT u.branch_id FROM work_plans w JOIN users u ON u.id = w.user_id WHERE w.id = ?",
+        'shipment' => "SELECT c.branch_id FROM shipments s JOIN inquiries i ON i.id = s.inquiry_id JOIN customers c ON c.id = i.customer_id WHERE s.id = ?",
     ];
     if (!isset($sql[$entity])) return 0;
     $st = $pdo->prepare($sql[$entity]);

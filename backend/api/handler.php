@@ -61,7 +61,10 @@ unset($input['action']);
 $publicActions = ['login', 'publicGetInquiry', 'publicSubmitQuote', 'publicCreateInquiry', 'publicAiParseSupplierQuote',
     'vendorLogin', 'shelfMeta', 'shelfListProducts', 'shelfGetProduct', 'shelfLatestVideos', 'shelfBanners',
     // 直播大屏免登录版：匿名可调，但 handler 内部要核对 system_settings.live.share_key，没钥匙一律 403
-    'liveBoardShared'];
+    'liveBoardShared',
+    // 客户进度页 / 司机发货页（20261218）：匿名可调，但每个都要先核对 32 位随机 token，对不上一律 404。
+    // 客户页只给客户版数据（不含成本 / 毛利 / 供应商 / 内部备注），见 handlers/track.php 文件头的红线
+    'publicTrack', 'publicTrackSign', 'publicDriverGet', 'publicDriverUpdate', 'publicDriverLocation', 'publicDriverPhoto'];
 
 // 供应商门户 action（供应商账户 token，与后台 users 隔离）
 $vendorActions = ['vendorMe', 'vendorChangePassword', 'vendorListProducts', 'vendorSaveProduct',
@@ -114,6 +117,8 @@ require_once __DIR__ . '/handlers/vendor.php';
 require_once __DIR__ . '/handlers/vendor_inquiry.php';
 require_once __DIR__ . '/handlers/product_admin.php';
 require_once __DIR__ . '/handlers/payment_account.php';
+require_once __DIR__ . '/handlers/weekly_report.php';
+require_once __DIR__ . '/handlers/track.php';
 
 switch ($action) {
     // ========== auth ==========
@@ -236,6 +241,20 @@ switch ($action) {
     case 'liveShareKey':      handle_liveShareKey($pdo, $user); break;
     case 'dashboardIdleCustomers': handle_dashboardIdleCustomers($pdo, $input, $user); break;
     case 'dashboardDealRanking': handle_dashboardDealRanking($pdo, $user); break;
+    // 周报（20261218）：业绩 / 毛利 / 进线按周五 20:00（雅加达）截止自动统计，只读
+    case 'weeklyReport':       handle_weeklyReport($pdo, $input, $user); break;
+    // 客户进度页 + 发货跟踪（20261218）
+    case 'getTrackInfo':          handle_getTrackInfo($pdo, $input, $user); break;
+    case 'createTrackLink':       handle_createTrackLink($pdo, $input, $user); break;
+    case 'saveShipment':          handle_saveShipment($pdo, $input, $user); break;
+    case 'updateShipmentStatus':  handle_updateShipmentStatus($pdo, $input, $user); break;
+    case 'resetShipmentToken':    handle_resetShipmentToken($pdo, $input, $user); break;
+    case 'publicTrack':           handle_publicTrack($pdo, $input); break;
+    case 'publicTrackSign':       handle_publicTrackSign($pdo, $input); break;
+    case 'publicDriverGet':       handle_publicDriverGet($pdo, $input); break;
+    case 'publicDriverUpdate':    handle_publicDriverUpdate($pdo, $input); break;
+    case 'publicDriverLocation':  handle_publicDriverLocation($pdo, $input); break;
+    case 'publicDriverPhoto':     handle_publicDriverPhoto($pdo, $input); break;
 
     // ========== AI ==========
     case 'aiParseInquiryText': handle_aiParseInquiryText($pdo, $input, $user); break;

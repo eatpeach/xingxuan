@@ -230,13 +230,16 @@ customer_quotes ──┬─→ customer_quote_items   (ON DELETE CASCADE)
 
 `backend/api/handler.php` 顶部有**两个**白名单数组，落在两者之外的一律要求后台登录：
 
-**① `$publicActions` —— 完全公开，不需要任何身份**（当前 12 个）：
+**① `$publicActions` —— 完全公开，不需要任何身份**（当前 18 个）：
 
 ```
 login  publicGetInquiry  publicSubmitQuote  publicCreateInquiry  publicAiParseSupplierQuote
 vendorLogin  shelfMeta  shelfListProducts  shelfGetProduct  shelfLatestVideos  shelfBanners
 liveBoardShared
+publicTrack  publicTrackSign  publicDriverGet  publicDriverUpdate  publicDriverLocation  publicDriverPhoto
 ```
+
+最后一行是客户进度页 / 司机发货页（20261218，见 H 节第 10 条）：每个都先核对 32 位随机 token，对不上一律 404。
 
 `liveBoardShared` 匿名可调但**不是裸奔**：handler 内部核对 `system_settings.live.share_key`，
 没钥匙一律 403。钥匙由管理员在直播大屏 ⚙「复制免登录链接」时生成，系统设置里清空即作废。
@@ -618,6 +621,21 @@ git push
   锁定 / 已开票的单也能填。不要为了改成本去走「修改报价单」——那会把已开的发票作废。
 - 订单没有自己的明细表，订单的明细就是报价单的明细，所以订单列表 / 详情的毛利是按报价明细实时算的（`listOrders` / `getOrder` 的 `costing`）。
 - 导出：报价单打印页有 PDF / 图片 / Excel（客户版，6 列）；内部版 Excel 在「内部核算」里单独一个按钮，文件名和第一行都写着不要发给客户。
+
+**10. 客户进度页 + 发货跟踪（12-18）**：`handlers/track.php`（文件头写着红线）、`pages/TrackPage.tsx`、`pages/DrivePage.tsx`、`pages/inquiry/DeliveryTracking.tsx`。
+- 客户链接 `/p/track/<token>`：一个商机一条（`track_links`），免登录。报价（哪些已出价、哪些还在问）→ 付款（只读 `deal_confirmed_at`）→ 备货 → 配送 → 签收，中文 / 印尼语。
+- 司机链接 `/p/drive/<token>`：一车货一条（`shipments`），发给供应商或司机，填车牌、点进度、共享位置、拍照，默认印尼语。进度只能往前点，没车牌不能出发。
+- 后台入口：商机「概览」右上角「客户进度链接」；商机第 4 步「交付流程」里的「客户进度链接」「发货跟踪」。
+- 🔴 客户链接给的数据在服务端就裁好了：只走 `quoteCustomerView()` + `_quoteCustomerLine()`，**不带**成本 / 毛利 / 供应商 / 内部备注 / 收款账户 / 税号 / 货拉拉链接；
+  报价单「已发送 / 已确认」才给价格。司机离第一次定位 3 公里以后客户才看得到位置，到了就不再给。发车前拍的照片、`visible = 0` 的说明只给自己人看。
+  给客户页加字段之前先想这一条，`backend/tests/track_test.php` 会扫一遍。
+- 这个功能不改报价、订单、收款的任何数据（测试守着）。签收少货 / 破损只显示在这单的「发货跟踪」里，没有另外推送。
+
+**11. 周报（12-18）**：`handlers/weekly_report.php` + `pages/WeeklyReport.tsx`，菜单「周报」（模块 key `weekly`，配过权限矩阵的角色要在系统设置里勾上才看得到）。
+- 统计周：周五 20:00 雅加达截止 = 库里北京时间周五 21:00（`WEEKLY_CUTOFF_TIME`）。业绩 = 这一周 `deal_confirmed_at` 落进来的订单（`dealWonSql`），金额 `orders.total_amount`。
+- 毛利只算有真实成本的单：没填成本、每行成本都等于售价（毛利正好 0，多半是把客户价当供应商价录了）的单单独列「要补成本」，不当 0 算；「我方承担」的运费从毛利里扣。
+- 谁的客户：从谁的进线转化来（`leads.converted_customer_id`）算谁的，否则算客户负责人。进线按进线日期算周，当天录的精确到录入时间。
+- 只读接口；销售账号只看自己名下的客户和自己的进线。测试 `backend/tests/weekly_report_test.php`。
 
 ### F. 数据操作规范
 

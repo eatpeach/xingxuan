@@ -27,6 +27,14 @@ if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     if [ -f "$TEST_DIR/backend/tests/costing_test.php" ]; then
         php "$TEST_DIR/backend/tests/costing_test.php" > "$TEST_DIR/t4.log" 2>&1 || { cat "$TEST_DIR/t4.log"; echo "  ✗ 成本毛利测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     fi
+    # 周报（20261218）：周五 20:00 雅加达截止的边界、毛利只算有真实成本的单、销售只看自己的、接口只读
+    if [ -f "$TEST_DIR/backend/tests/weekly_report_test.php" ]; then
+        php "$TEST_DIR/backend/tests/weekly_report_test.php" > "$TEST_DIR/t5.log" 2>&1 || { cat "$TEST_DIR/t5.log"; echo "  ✗ 周报测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
+    # 客户进度页 + 发货跟踪（20261218）：客户链接里查不到成本 / 供应商 / 内部备注；3 公里内不给位置；不碰报价、订单、收款
+    if [ -f "$TEST_DIR/backend/tests/track_test.php" ]; then
+        php "$TEST_DIR/backend/tests/track_test.php" > "$TEST_DIR/t6.log" 2>&1 || { cat "$TEST_DIR/t6.log"; echo "  ✗ 客户进度页测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
     echo "  ✓ 测试全部通过"
 fi
 rm -rf "$TEST_DIR"

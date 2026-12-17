@@ -1577,6 +1577,62 @@ class Database
                 $st->execute([(string) $max, (int) $r['id']]);
             }
         }
+
+        // 20261218：客户进度页 + 发货跟踪，见 handlers/track.php。回滚：忽略这三张表即可，不碰任何已有数据
+        $pdo->exec("CREATE TABLE IF NOT EXISTS track_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            inquiry_id INTEGER NOT NULL UNIQUE,
+            token TEXT NOT NULL UNIQUE,
+            enabled INTEGER DEFAULT 1,
+            view_count INTEGER DEFAULT 0,
+            last_viewed_at TEXT,
+            created_by INTEGER,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        )");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS shipments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            inquiry_id INTEGER NOT NULL,
+            order_id INTEGER,
+            token TEXT NOT NULL UNIQUE,
+            title TEXT DEFAULT '',
+            items_text TEXT DEFAULT '',
+            dest_text TEXT DEFAULT '',
+            status TEXT DEFAULT 'preparing',
+            driver_name TEXT DEFAULT '',
+            driver_phone TEXT DEFAULT '',
+            plate_no TEXT DEFAULT '',
+            vehicle TEXT DEFAULT '',
+            show_driver_phone INTEGER DEFAULT 0,
+            lalamove_url TEXT DEFAULT '',
+            eta_text TEXT DEFAULT '',
+            origin_lat REAL,
+            origin_lng REAL,
+            last_lat REAL,
+            last_lng REAL,
+            last_loc_at TEXT,
+            signed_name TEXT DEFAULT '',
+            signed_at TEXT,
+            sign_note TEXT DEFAULT '',
+            sign_issue INTEGER DEFAULT 0,
+            created_by INTEGER,
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            updated_at TEXT DEFAULT (datetime('now','localtime'))
+        )");
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_shipments_inquiry ON shipments(inquiry_id)");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS shipment_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shipment_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            status TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            photo_path TEXT DEFAULT '',
+            visible INTEGER DEFAULT 1,
+            actor TEXT DEFAULT 'staff',
+            user_id INTEGER,
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            FOREIGN KEY (shipment_id) REFERENCES shipments(id) ON DELETE CASCADE
+        )");
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_shipment_events_sid ON shipment_events(shipment_id)");
     }
 
     private function seed(): void

@@ -38,6 +38,7 @@ import { AppendQuoteItemsButton, QuoteAppendPanel, canEditLockedQuote, isQuoteLo
 import QuoteFreightButton, { freightTagText } from './inquiry/QuoteFreight'
 import { ItemTranslateButton } from './inquiry/ItemTranslate'
 import { ProfitCell, QuoteCostingPanel } from './inquiry/QuoteCosting'
+import DeliveryTracking, { TrackLinkBox } from './inquiry/DeliveryTracking'
 
 /**
  * 从粘贴事件里取文件（20261126）：微信 / 截图工具复制的图片、从文件夹复制的 PDF / Excel 都算。
@@ -953,6 +954,7 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
   const [editSupplierId, setEditSupplierId] = useState<number | null>(null)
   const [itemsEditOpen, setItemsEditOpen] = useState(false)
   const [overviewEditOpen, setOverviewEditOpen] = useState(false)
+  const [trackOpen, setTrackOpen] = useState(false)   // 客户进度链接弹窗（20261218）
   const [shareLinks, setShareLinks] = useState<any[]>([])
   const [quotes, setQuotes] = useState<any[]>([])
   const [step, setStep] = useState(0)
@@ -1132,9 +1134,12 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
           <section className="inq-card">
             <div className="inq-card-title" style={{ display: 'flex', alignItems: 'center' }}>
               <span>概览</span>
+              {/* 客户进度链接（20261218）：发给客户看报价 / 付款 / 发货 / 司机位置，免登录 */}
+              <Button size="small" style={{ marginLeft: 'auto', marginRight: 8 }} type="primary" ghost onClick={() => setTrackOpen(true)}>
+                客户进度链接
+              </Button>
               <Button
                 size="small"
-                style={{ marginLeft: 'auto' }}
                 icon={<EditOutlined />}
                 onClick={() => setOverviewEditOpen(true)}
               >
@@ -1694,6 +1699,18 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
           )}
           {step === 2 && id && <DealConfirmLogs inquiryId={id} refreshKey={dealLogKey} />}
 
+          {step === 3 && id && (
+            <>
+              <section className="inq-card">
+                <div className="inq-card-title">客户进度链接</div>
+                <TrackLinkBox inquiryId={id} customerName={data.customer_short_name || data.customer_name} />
+              </section>
+              <section className="inq-card">
+                <div className="inq-card-title">发货跟踪</div>
+                <DeliveryTracking inquiryId={id} />
+              </section>
+            </>
+          )}
           {step === 3 && (
             <section className="inq-card">
               <div className="inq-card-title">交付流程</div>
@@ -1759,6 +1776,10 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
             onClose={() => setOpenOrderQuote(null)}
             onDone={afterOpenOrder}
           />
+          <Modal open={trackOpen} title="客户进度链接" footer={null} width={640} zIndex={9999} onCancel={() => setTrackOpen(false)} destroyOnClose>
+            {id && <TrackLinkBox inquiryId={id} customerName={data.customer_short_name || data.customer_name} />}
+            <div style={{ marginTop: 12, color: '#999', fontSize: 12 }}>发货、司机链接在「交付流程」那一步里。</div>
+          </Modal>
           <InquiryOverviewEdit
             open={overviewEditOpen}
             inquiry={data}
