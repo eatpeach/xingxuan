@@ -37,6 +37,7 @@ import FactoryRebatePanel from './inquiry/FactoryRebate'
 import { AppendQuoteItemsButton, QuoteAppendPanel, canEditLockedQuote, isQuoteLocked } from './inquiry/QuoteAppend'
 import QuoteFreightButton, { freightTagText } from './inquiry/QuoteFreight'
 import { ItemTranslateButton } from './inquiry/ItemTranslate'
+import { ProfitCell, QuoteCostingPanel } from './inquiry/QuoteCosting'
 
 /**
  * 从粘贴事件里取文件（20261126）：微信 / 截图工具复制的图片、从文件夹复制的 PDF / Excel 都算。
@@ -1503,6 +1504,8 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                       </Space>
                     </div>
                     <QuoteAppendPanel quote={q} onDone={load} />
+                    {/* 内部核算（不对客户显示）：成本 / 毛利，单独一块，和上面给客户的报价单分开 */}
+                    <QuoteCostingPanel quote={q} onDone={load} />
                     </div>
                     )
                   })}
@@ -1562,6 +1565,19 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                         {(o.currency === 'CNY' ? '¥ ' : 'Rp ') + Math.round(Number(o.total_amount || 0)).toLocaleString()}
                       </strong>
                     ),
+                  },
+                  // 整单毛利（内部）：按报价明细实时算，成本没填全就不计算
+                  {
+                    title: '毛利额',
+                    align: 'right' as const,
+                    width: 130,
+                    render: (_, o: any) => <ProfitCell costing={o.costing} currency={o.currency} kind="profit" />,
+                  },
+                  {
+                    title: '毛利率',
+                    align: 'right' as const,
+                    width: 90,
+                    render: (_, o: any) => <ProfitCell costing={o.costing} currency={o.currency} kind="pct" />,
                   },
                   {
                     title: '已收',

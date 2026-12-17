@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Button, Segmented, Spin, message } from 'antd'
-import { DownloadOutlined } from '@ant-design/icons'
+import { DownloadOutlined, FileExcelOutlined, PictureOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import ItemTranslateModal from './inquiry/ItemTranslate'
 import { checkQuoteDoc } from '../utils/docCheck'
@@ -29,7 +29,9 @@ export default function QuotePrintPage() {
   // 选了印尼语 / 英文但物品名还没确认译名：直接在这页弹出译名对照表，确认后物品名立刻换成译名
   const [transOpen, setTransOpen] = useState(false)
   const transAsked = useRef<Record<string, boolean>>({})
-  const reloadItems = () => api.get('getCustomerQuote', { id }).then((r) => setData(r.data))
+  // 这一页是给客户的出口：取数带 view=customer，成本 / 毛利 / 供货来源服务端就不返回（不是靠这里不显示）
+  const loadQuote = () => api.get('getCustomerQuote', { id, view: 'customer' })
+  const reloadItems = () => loadQuote().then((r) => setData(r.data))
   // 切到印尼语 / 英文：没翻完的行自动在后台翻译（物品名 / 规格 / 尺寸单位 / 品牌型号），翻完直接显示；
   // 翻完还有中文（极少数）才弹对照表让人补
   const [autoTranslating, setAutoTranslating] = useState(false)
@@ -40,7 +42,7 @@ export default function QuotePrintPage() {
     setAutoTranslating(true)
     api
       .post('translateQuoteItems', { quote_id: Number(id), lang })
-      .then(() => api.get('getCustomerQuote', { id }))
+      .then(() => loadQuote())
       .then((r) => {
         setData(r.data)
         if (untranslatedCount(r.data?.items || [], lang) > 0) setTransOpen(true)
@@ -58,7 +60,7 @@ export default function QuotePrintPage() {
     ;(async () => {
       try {
         const [q, st] = await Promise.all([
-          api.get('getCustomerQuote', { id }),
+          loadQuote(),
           api.get('listSettings'),
         ])
         if (!alive) return
@@ -181,6 +183,48 @@ export default function QuotePrintPage() {
     }
   }
 
+  // 导出图片：和 PDF 是同一张纸（同一个 DOM）截出来的，所以内容完全一样，只有客户版的内容
+  const exportImage = async () => {
+    if (exportBlocked || !paperRef.current) return
+    setExporting(true)
+    try {
+      const canvas = await html2canvas(paperRef.current, { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false })
+      const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+      if (!blob) throw new Error('生成图片失败')
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${data.no || 'quotation'}.png`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (e: any) {
+      message.error('导出失败：' + (e?.message || ''))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  // 导出 Excel（客户版）：后端生成，只有 产品名称 / 规格 / 数量 / 单位 / 报价单价 / 报价金额 这 6 列，取数同样走客户版
+  const exportExcel = async () => {
+    if (exportBlocked) return
+    setExporting(true)
+    try {
+      await api.download('exportQuoteExcel', { quote_id: id }, `报价单_${data.no || ''}.xlsx`)
+    } catch (e: any) {
+      let msg = e?.message || ''
+      try {
+        if (e?.response?.data instanceof Blob) msg = JSON.parse(await e.response.data.text())?.message || msg
+      } catch {
+        /* 不是 JSON 就用默认文案 */
+      }
+      message.error('导出失败：' + msg)
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return (
     <div className="doc-page">
       <style>{printStyles}</style>
@@ -238,6 +282,15 @@ export default function QuotePrintPage() {
         >
           {L('exportPdf')}
         </Button>
+        <Button icon={<PictureOutlined />} loading={exporting} disabled={exportBlocked} onClick={exportImage}>
+          {L('exportImage')}
+        </Button>
+        {/* Excel 目前只有中文版，切到印尼语 / 英文时不显示，免得把中文表发给客户 */}
+        {lang === 'cn' && (
+          <Button icon={<FileExcelOutlined />} loading={exporting} disabled={exportBlocked} onClick={exportExcel}>
+            {L('exportExcel')}
+          </Button>
+        )}
         <Segmented
           value={lang}
           onChange={(v) => {

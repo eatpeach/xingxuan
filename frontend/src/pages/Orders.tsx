@@ -51,6 +51,7 @@ import MarkInvoicePaidButton from './MarkInvoicePaidButton'
 import EditQuoteItemsButton from './EditQuoteItemsButton'
 import { AppendQuoteItemsButton, canEditLockedQuote } from './inquiry/QuoteAppend'
 import SupplierBreakdown, { SupplierTags } from './SupplierBreakdown'
+import { OrderCostingSummary, ProfitCell } from './inquiry/QuoteCosting'
 import { convertPdfToImageIfNeeded } from '../utils/pdfToImages'
 
 export const ORDER_STATUS: Record<string, { color: string; text: string }> = {
@@ -184,6 +185,9 @@ export default function OrdersPage() {
         </strong>
       ),
     },
+    // 整单毛利（内部）：按报价明细实时算，成本没填全就不计算
+    { title: '毛利额', search: false, width: 130, align: 'right', render: (_, r: any) => <ProfitCell costing={r.costing} currency={r.currency} kind="profit" /> },
+    { title: '毛利率', search: false, width: 90, align: 'right', render: (_, r: any) => <ProfitCell costing={r.costing} currency={r.currency} kind="pct" /> },
     {
       title: '进度',
       width: 360,
@@ -432,6 +436,8 @@ export function OrderDetail({
       {loading && '加载中...'}
       {order && (
         <>
+          {/* 整单的报价合计 / 成本合计 / 毛利额 / 毛利率（内部，不对客户显示） */}
+          <OrderCostingSummary costing={data?.costing} />
           {/* 内嵌进商机「收款」步骤时，这些信息上方订单表里已经有了，不再重复占屏；
               时间线同理。只把业务员选择器单独留出来（返佣要用，别处没有入口） */}
           {embedded ? (

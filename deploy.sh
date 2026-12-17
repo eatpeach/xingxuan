@@ -23,6 +23,10 @@ if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     if [ -f "$TEST_DIR/backend/tests/branch_read_all_test.php" ]; then
         php "$TEST_DIR/backend/tests/branch_read_all_test.php" > "$TEST_DIR/t3.log" 2>&1 || { cat "$TEST_DIR/t3.log"; echo "  ✗ 分公司隔离测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     fi
+    # 成本与毛利核算（20261217）：算得对；客户版接口和客户版 Excel 里查不到成本毛利；只改成本不动售价 / 发票 / 订单金额
+    if [ -f "$TEST_DIR/backend/tests/costing_test.php" ]; then
+        php "$TEST_DIR/backend/tests/costing_test.php" > "$TEST_DIR/t4.log" 2>&1 || { cat "$TEST_DIR/t4.log"; echo "  ✗ 成本毛利测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
     echo "  ✓ 测试全部通过"
 fi
 rm -rf "$TEST_DIR"

@@ -6,6 +6,7 @@ import { DragHandle, OrderNoInput, dndStyles, reorder, useRowDnd } from '../util
 import { freightAllocate } from '../utils/freight'
 import type { FreightMode } from '../utils/freight'
 import { FreightPicker } from './inquiry/DealTerms'
+import { costingLine, costingQuoteType, costingSummary, costingTaxDivisor, fmtCostingPct, summaryText } from '../utils/costing'
 
 /**
  * 修改报价单明细（成交/收款之后也能改）—— 20260824
@@ -53,9 +54,12 @@ export default function EditQuoteItemsButton({
   const inPrice = freightMode === 'in_price' && freightAmount > 0
   const newTotal = alloc.total
   const diff = newTotal - oldTotal
-  // 毛利只算货品（原单价 − 成本）；我方承担的运费记成本，从毛利里扣
-  const goodsCost = rows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.cost_price) || 0), 0)
-  const margin = alloc.goods_total - goodsCost - (freightMode === 'absorb' ? freightAmount : 0)
+  // 内部核算（20261217）：毛利只算货品（分摊运费前的单价 − 成本），改数量 / 单价 / 成本时实时重算；成本没填的行不当 0 去算
+  const qType = costingQuoteType(detail?.markup_strategy)
+  const taxDiv = costingTaxDivisor(detail?.tax_included, detail?.tax_rate)
+  const cLines = rows.map((r) => costingLine(r, qType, taxDiv))
+  const cSum = costingSummary(cLines)
+  const cText = summaryText(cSum, cur)
   const fmt2 = (n: number) => (cur === 'CNY' ? `¥ ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : fmt(n))
 
   const load = async () => {
@@ -77,6 +81,7 @@ export default function EditQuoteItemsButton({
           qty: Number(it.qty) || 1,
           cost_price: Number(it.cost_price) || 0,
           sell_price: Number(it.sell_price) || 0,
+          source_supplier_quote_item_id: it.source_supplier_quote_item_id || null,
           brand_display: it.brand_display || '',
           model_display: it.model_display || '',
           show_brand: it.show_brand ?? 1,
@@ -156,7 +161,7 @@ export default function EditQuoteItemsButton({
         confirmLoading={saving}
         okText="保存修改"
         cancelText="取消"
-        width={inPrice ? 1480 : 1200}
+        width={inPrice ? 1760 : 1480}
         destroyOnClose
         title={
           <Space>
@@ -268,6 +273,23 @@ export default function EditQuoteItemsButton({
                       onChange={(v) => upd(i, { sell_price: Number(v ?? 0) })} />
                   ),
                 },
+                {
+                  // 内部核算：只在这个弹窗里给自己人看，不会出现在给客户的报价单上
+                  title: '毛利额 / 毛利率',
+                  width: 120,
+                  align: 'right' as const,
+                  render: (_: any, __: any, i: number) => {
+                    const l = cLines[i]
+                    if (!l || !l.has_cost) return <span style={{ color: '#d46b08', fontSize: 12 }}>未填成本</span>
+                    const neg = (l.profit || 0) < 0
+                    return (
+                      <div style={{ fontVariantNumeric: 'tabular-nums', color: neg ? '#cf1322' : undefined, fontWeight: neg ? 600 : undefined }}>
+                        <div>{fmt2(l.profit || 0)}</div>
+                        <div style={{ fontSize: 11 }}>{fmtCostingPct(l.margin_pct, true)}</div>
+                      </div>
+                    )
+                  },
+                },
                 ...(inPrice
                   ? [
                       {
@@ -354,8 +376,15 @@ export default function EditQuoteItemsButton({
                         货品 {fmt2(alloc.goods_total)} + 运费 {fmt2(alloc.freight)}
                       </span>
                     )}
-                    <span className="muted" style={{ fontSize: 12 }} title="毛利按原单价算，不含运费；我方承担的运费从毛利里扣">
-                      毛利 {fmt2(margin)}
+                    <span
+                      className="muted"
+                      style={{ fontSize: 12, color: cText.negative ? '#cf1322' : undefined }}
+                      title="内部核算，不对客户显示：毛利只算货品（分摊运费前的单价 − 成本），整单毛利率 = 毛利额合计 ÷ 报价合计"
+                    >
+                      货品毛利 {cSum.complete ? `${fmt2(cSum.profit_total || 0)}（${cText.pct}）` : cText.profit}
+                      {cSum.complete && freightMode === 'absorb' && freightAmount > 0
+                        ? `，扣掉我方承担的运费后 ${fmt2((cSum.profit_total || 0) - freightAmount)}`
+                        : ''}
                     </span>
                     <span className="muted" style={{ fontSize: 12 }}>原金额 {fmt(oldTotal)}</span>
                     <span style={{ fontSize: 15 }}>

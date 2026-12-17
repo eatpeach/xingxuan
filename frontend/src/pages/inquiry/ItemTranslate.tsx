@@ -69,7 +69,7 @@ export default function ItemTranslateModal({
       setRows(r.items || [])
     } catch {
       // 拦截器已提示（比如没配 AI）；退回只读现有译名
-      const r = await (kind === 'service' ? api.get('getServiceInvoice', { id: quoteId }) : api.get('getCustomerQuote', { id: quoteId })).catch(() => null)
+      const r = await (kind === 'service' ? api.get('getServiceInvoice', { id: quoteId }) : api.get('getCustomerQuote', { id: quoteId, view: 'customer' })).catch(() => null)
       setRows(r?.data?.items || [])
     } finally {
       setLoading(false)

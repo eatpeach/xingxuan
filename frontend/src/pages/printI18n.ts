@@ -128,6 +128,8 @@ const T = {
 
   // ---- 通用 ----
   exportPdf: { cn: '导出 PDF', en: 'Export PDF', id: 'Ekspor PDF' },
+  exportImage: { cn: '导出图片', en: 'Export image', id: 'Ekspor gambar' },
+  exportExcel: { cn: '导出 Excel', en: 'Export Excel', id: 'Ekspor Excel' },
   print: { cn: '打印', en: 'Print', id: 'Cetak' },
   companySlogan: {
     cn: '让印尼建材采购更简单',

@@ -994,6 +994,9 @@ function handle_getCustomerQuote(PDO $pdo, array $input, array $user): void
 {
     $q = _loadCustomerQuote($pdo, (int) ($input['id'] ?? 0));
     // 20261006：销售要自己录报价、自己生成订单，报价单不再按归属拦
+    // 客户版（20261217）：报价单 / 发票的打印导出页带 view=customer 来取数，成本、毛利、供货来源在这里就去掉，
+    // 不是靠前端不显示。见 includes/costing.php 的 quoteCustomerView()
+    if (($input['view'] ?? '') === 'customer') $q = quoteCustomerView($q);
     jsonOk(['data' => $q]);
 }
 

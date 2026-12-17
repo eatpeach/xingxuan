@@ -83,7 +83,8 @@ function DocTermsModal({ quoteId, value, customerAddress, onClose, onSaved }: {
 export default function InvoicePrintPage({ service = false }: { service?: boolean }) {
   const { id } = useParams<{ id: string }>()
   // 服务费板块的发票也用这张打印页：数据从 getServiceInvoice 取（字段名和报价单一致），其余逻辑完全一样
-  const loadDoc = () => (service ? api.get('getServiceInvoice', { id, shape: 'quote' }) : api.get('getCustomerQuote', { id }))
+  // 发票是给客户的出口：取数带 view=customer，成本 / 毛利 / 供货来源服务端就不返回
+  const loadDoc = () => (service ? api.get('getServiceInvoice', { id, shape: 'quote' }) : api.get('getCustomerQuote', { id, view: 'customer' }))
   const transKind = service ? 'service' : undefined
   const [loading, setLoading] = useState(true)
   const [data, setData] = useState<any>(null)

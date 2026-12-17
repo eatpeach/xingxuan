@@ -23,6 +23,17 @@ class XlsxBuilder
     public const S_DATA_LEFT = 6;    // 数据单元：左对齐、有边框
     public const S_TOTAL = 7;        // 合计行：浅蓝底、加粗、居中
     public const S_NOTE = 8;         // 说明行：斜体灰
+    // 以下是 20261217 为报价单导出加的（只往后追加，前面的编号不能动）
+    public const S_NUM = 9;          // 数字：右对齐、千位分隔、不带小数、有边框
+    public const S_NUM2 = 10;        // 数字：右对齐、千位分隔、2 位小数
+    public const S_NUM_RED = 11;     // 同 S_NUM，红字（负数 / 亏本）
+    public const S_NUM2_RED = 12;    // 同 S_NUM2，红字
+    public const S_TEXT_RED = 13;    // 文字：居中、红字、有边框
+    public const S_TOTAL_NUM = 14;   // 合计行的数字：浅蓝底、加粗、右对齐、不带小数
+    public const S_TOTAL_NUM2 = 15;  // 合计行的数字：2 位小数
+    public const S_WARN = 16;        // 醒目提示：加粗红字、左对齐、无边框
+    public const S_TOTAL_NUM_RED = 17;   // 合计行的数字，红字
+    public const S_TOTAL_NUM2_RED = 18;  // 合计行的数字，2 位小数，红字
 
     private string $sheetName;
     /** @var array<int, array{cells: array<int, array{val: string|int|float, style: int, type: string}>, height?: float}> */
@@ -210,12 +221,14 @@ class XlsxBuilder
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<fonts count="5">
+<fonts count="7">
   <font><sz val="11"/><name val="微软雅黑"/></font>
   <font><b/><sz val="11"/><name val="微软雅黑"/></font>
   <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="微软雅黑"/></font>
   <font><i/><sz val="10"/><color rgb="FF8C8C8C"/><name val="微软雅黑"/></font>
   <font><b/><sz val="18"/><color rgb="FFFFFFFF"/><name val="微软雅黑"/></font>
+  <font><sz val="11"/><color rgb="FFCF1322"/><name val="微软雅黑"/></font>
+  <font><b/><sz val="11"/><color rgb="FFCF1322"/><name val="微软雅黑"/></font>
 </fonts>
 <fills count="7">
   <fill><patternFill patternType="none"/></fill>
@@ -237,7 +250,7 @@ class XlsxBuilder
   </border>
 </borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="9">
+<cellXfs count="19">
   <!-- 0 default -->
   <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
   <!-- 1 title -->
@@ -271,6 +284,41 @@ class XlsxBuilder
   <!-- 8 note -->
   <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1">
     <alignment horizontal="left" vertical="center"/>
+  </xf>
+  <!-- 9 num / 10 num2 / 11 num red / 12 num2 red -->
+  <xf numFmtId="3" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
+  </xf>
+  <xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
+  </xf>
+  <xf numFmtId="3" fontId="5" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
+  </xf>
+  <xf numFmtId="4" fontId="5" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
+  </xf>
+  <!-- 13 text red -->
+  <xf numFmtId="0" fontId="5" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="center" vertical="center" wrapText="1"/>
+  </xf>
+  <!-- 14 total num / 15 total num2 -->
+  <xf numFmtId="3" fontId="1" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
+  </xf>
+  <xf numFmtId="4" fontId="1" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
+  </xf>
+  <!-- 16 warn -->
+  <xf numFmtId="0" fontId="6" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1">
+    <alignment horizontal="left" vertical="center"/>
+  </xf>
+  <!-- 17 total num red / 18 total num2 red -->
+  <xf numFmtId="3" fontId="6" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
+  </xf>
+  <xf numFmtId="4" fontId="6" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+    <alignment horizontal="right" vertical="center"/>
   </xf>
 </cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>

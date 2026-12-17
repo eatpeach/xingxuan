@@ -25,6 +25,7 @@ require_once __DIR__ . '/../includes/wecom.php';
 require_once __DIR__ . '/../includes/freight.php';
 require_once __DIR__ . '/../includes/money_audit.php';
 require_once __DIR__ . '/../includes/branch.php';
+require_once __DIR__ . '/../includes/costing.php';
 
 $db = Database::getInstance();
 $db->initialize();
@@ -99,6 +100,7 @@ require_once __DIR__ . '/handlers/tax_invoice.php';
 require_once __DIR__ . '/handlers/delivery_note.php';
 require_once __DIR__ . '/handlers/doc_terms.php';
 require_once __DIR__ . '/handlers/quote_append.php';
+require_once __DIR__ . '/handlers/costing.php';
 require_once __DIR__ . '/handlers/translate.php';
 require_once __DIR__ . '/handlers/service_fee.php';
 require_once __DIR__ . '/handlers/short_video.php';
@@ -192,6 +194,11 @@ switch ($action) {
     case 'updateQuoteItemLeadTime': handle_updateQuoteItemLeadTime($pdo, $input, $user); break;
     case 'listQuoteRevisions':  handle_listQuoteRevisions($pdo, $input); break;
     case 'getQuoteSupplierBreakdown': handle_getQuoteSupplierBreakdown($pdo, $input); break;
+    // 成本与毛利核算（20261217）：内部核算 / 只改成本 / 客户版与内部版导出
+    case 'getQuoteCosting':            handle_getQuoteCosting($pdo, $input); break;
+    case 'saveQuoteCosts':             handle_saveQuoteCosts($pdo, $input, $user); break;
+    case 'exportQuoteExcel':           handle_exportQuoteExcel($pdo, $input); break;
+    case 'exportQuoteInternalExcel':   handle_exportQuoteInternalExcel($pdo, $input, $user); break;
     case 'deleteCustomerQuote': handle_deleteCustomerQuote($pdo, $input); break;
     case 'issueInvoice':         handle_issueInvoice($pdo, $input, $user); break;
     case 'markInvoicePaid':      handle_markInvoicePaid($pdo, $input, $user); break;

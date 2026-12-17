@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../../includes/costing.php';   // 成本毛利核算 + 客户版视图（20261217）
 /**
  * 订单履约：成交后的合同/付款/发票/返佣全流程
  */
@@ -152,6 +153,10 @@ function handle_listOrders(PDO $pdo, array $input, array $user): void
         $o['payable_total'] = $o['gross_total'] - (float) ($o['pph_withheld'] ?? 0);
     }
     unset($o);
+    // 整单毛利（20261217）：订单的明细就是报价单的明细，按报价单一次算完。没填全成本的单 profit_total / margin_pct 是 null
+    $costing = quoteCostingSummaries($pdo, array_column($ret['items'], 'quote_id'));
+    foreach ($ret['items'] as &$o) $o['costing'] = $costing[(int) $o['quote_id']] ?? null;
+    unset($o);
     jsonOk($ret);
 }
 
@@ -251,6 +256,8 @@ function handle_getOrder(PDO $pdo, array $input, array $user): void
     jsonOk([
         'suppliers' => $supplierBreakdown,
         'supplier_count' => count(array_filter($supplierBreakdown, fn ($g) => $g['supplier_id'] !== null)),
+        // 整单的报价合计 / 成本合计 / 毛利额 / 毛利率（实时按报价明细算，改数量、改价、增删明细后跟着变）
+        'costing' => !empty($order['quote_id']) ? quoteCosting($pdo, (int) $order['quote_id']) : null,
         'order' => $order,
         'contracts' => $contracts,
         'payments' => $payments,
@@ -450,9 +457,9 @@ function handle_getContract(PDO $pdo, array $input, array $user): void
     $c = $st->fetch();
     if (!$c) jsonError('合同不存在', 404);
     _requireOrderAccess($pdo, $user, (int) $c['order_id']);
-    $order = _loadOrder($pdo, (int) $c['order_id']);
-    $quote = _loadCustomerQuote($pdo, (int) $order['quote_id']);
-    unset($quote['suppliers']); // 供应商拆分是内部信息，合同页用不到
+    // 这个接口只给合同打印页用，合同是给客户的：订单、报价单都走客户版，成本 / 毛利 / 供应商 / 返佣在这里就去掉（20261217）
+    $order = orderCustomerView(_loadOrder($pdo, (int) $c['order_id']));
+    $quote = quoteCustomerView(_loadCustomerQuote($pdo, (int) $order['quote_id']));
     $c['clauses'] = json_decode((string) $c['clauses_json'], true) ?: [];
     jsonOk(['data' => ['contract' => $c, 'order' => $order, 'quote' => $quote]]);
 }
