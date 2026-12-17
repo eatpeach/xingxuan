@@ -582,6 +582,9 @@ git push
   2. 按 id 取 / 改单条：把 action 登记到 `BRANCH_ID_ENTITY`（入参叫 `customer_id` / `inquiry_id` / `quote_id` / `order_id` 的会自动查）。
 - 单号前缀：三宝垄是 `SMXQ` / `SMBJ` / `SMSO`、送货单 `SM-`；发票号、客户编号全公司统一。生成单号一律走现有的 `nextNo()` 系列。
 - 税票登记是雅加达统一做的，`listTaxInvoices` / `markTaxInvoice` 故意不过分公司这道闸。
+- **开了「可登记税票」的账号只读看全公司（2026-12-17）**：开税票要看商机明细和客户的税卡资料，所以 `users.can_tax_invoice = 1`
+  的账号调 `BRANCH_READ_ALL_ACTIONS` 里的接口（商机 / 报价 / 订单 / 送货单 / 客户的列表和详情）时不分公司；其余接口照旧锁在自己分公司，
+  **改不了别的分公司的任何东西**。这张清单只许放纯读取的接口，会落库的一律不许加。`backend/tests/branch_read_all_test.php` 守着这条。
 - 改完用 `backend/tests/_call.php` 在库的副本上验证：拿一个三宝垄账号去调雅加达的数据，必须 403。
 
 **2. 确认到账才算成交（11-12）**：`orders.deal_confirmed_at` 非空才是成交，统计口径统一用 `dealWonSql()`，不要手写。

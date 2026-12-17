@@ -14,6 +14,11 @@ export const getBranches = (): Branch[] => {
   try { return JSON.parse(read('branches') || '[]') || [] } catch { return [] }
 }
 export const canSwitchBranch = () => read('can_switch_branch') === '1'
+/**
+ * 列表里会不会出现别的分公司的数据：管理员 / 财务（能切换），
+ * 或者开了「可登记税票」的账号（20261217：商机、客户只读看全公司，不能切换、不能改）
+ */
+export const seesAllBranches = () => canSwitchBranch() || read('can_read_all_branches') === '1'
 /** 管理员当前选的分公司；0 = 全部 */
 export const getBranchScope = () => (canSwitchBranch() ? Number(read('branch_scope') || 0) || 0 : 0)
 export const setBranchScope = (id: number) => write('branch_scope', String(id || 0))
@@ -24,6 +29,7 @@ export const branchShort = (id: any) => branchName(id).replace(/总部|分公司
 export const saveBranchInfo = (r: any) => {
   write('branches', JSON.stringify(r?.branches || []))
   write('can_switch_branch', r?.can_switch_branch ? '1' : '0')
+  write('can_read_all_branches', r?.can_read_all_branches ? '1' : '0')
   write('my_branch_id', String(r?.user?.branch_id || 1))
   write('my_branch_name', String(r?.user?.branch_name || ''))
 }

@@ -13,7 +13,7 @@ import { AutoComplete, Button, Col, Form, Popconfirm, Radio, Select, Space, Tag,
 import { CopyOutlined, PlusOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
-import { branchShort, canSwitchBranch, getBranchScope, getBranches } from '../utils/branch'
+import { branchShort, canSwitchBranch, getBranchScope, getBranches, seesAllBranches } from '../utils/branch'
 import AssignOwnerButton, { OwnerTag, useStaffOptions } from './AssignOwner'
 import { copyText } from '../utils/copyText'
 import CustomerCodeSearch from '../components/CustomerCodeSearch'
@@ -99,7 +99,8 @@ export default function CustomersPage() {
       render: (_, r) => r.short_name || r.name,
     },
     // 20261203：管理员 / 财务才看得到这一列（其他人只看得到自己分公司的客户，没必要标）
-    ...(canSwitchBranch() && getBranches().length > 1 ? [{
+    // 20261217：可登记税票的账号也能看到全公司的客户，同样要标出是哪个分公司的
+    ...(seesAllBranches() && getBranches().length > 1 ? [{
       title: '分公司',
       dataIndex: 'branch_id',
       width: 84,

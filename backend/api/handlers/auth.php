@@ -35,7 +35,9 @@ function handle_me(PDO $pdo, array $user): void
     // 分公司（20261203）：前端要知道有哪些分公司、当前账号是不是全公司视角（能切换）
     $branches = array_values(array_map(fn ($b) => ['id' => (int) $b['id'], 'code' => $b['code'], 'name' => $b['name']], branchList($pdo)));
     $user['branch_name'] = branchList($pdo)[(int) ($user['branch_id'] ?? 1)]['name'] ?? '';
-    jsonOk(['user' => $user, 'branches' => $branches, 'can_switch_branch' => isGlobalRole($user)]);
+    jsonOk(['user' => $user, 'branches' => $branches, 'can_switch_branch' => isGlobalRole($user),
+        // 可登记税票的账号：商机、客户只读看全公司（20261217），前端据此在客户列表标出分公司
+        'can_read_all_branches' => canReadAllBranches($user)]);
 }
 
 function handle_changePassword(PDO $pdo, array $input, array $user): void

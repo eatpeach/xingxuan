@@ -13,6 +13,9 @@
  *     （前端把选中的分公司放在 X-Branch 请求头里）。
  *   - 其他人：只能看自己所在分公司，改不了，请求头对他们无效。
  *   - 分公司负责人（users.is_branch_manager = 1）：本分公司内不受「销售只看自己客户」的限制。
+ *   - 开了「可登记税票」的账号（users.can_tax_invoice = 1，20261217）：税票是雅加达财务统一开的，
+ *     开票要看商机明细和客户的税卡资料，所以这类账号【只读】可以看全公司的商机和客户（见 BRANCH_READ_ALL_ACTIONS）。
+ *     只放开「看」：新建、修改、删除、确认到账这些仍然只能动自己分公司的。
  *
  * 两道闸：
  *   1) 列表 / 统计：各接口的 SQL 里拼 branchCustSql() / branchColSql() / branchUserSql()
@@ -58,7 +61,40 @@ function branchScopeId(?array $user = null): int
         $h = (int) ($_SERVER['HTTP_X_BRANCH'] ?? getenv('XX_BRANCH') ?: 0);
         return $h > 0 ? $h : 0;
     }
+    // 可登记税票的账号：清单里那几个只读接口看全公司，其余照旧锁在自己分公司
+    if (branchReadAll($u)) return 0;
     return (int) ($u['branch_id'] ?? 0) ?: BRANCH_HQ;
+}
+
+/**
+ * 可登记税票的账号只读看全公司时，放开的接口（20261217）。
+ *
+ * 🔴 这里只能放【纯读取】的接口：放进来就等于这个接口对这类账号不分公司了。
+ *    新建 / 修改 / 删除 / 会落库的接口（哪怕只是写个翻译缓存）一律不许加。
+ *    加之前先确认它和它调用的函数里没有 UPDATE / INSERT / DELETE。
+ */
+const BRANCH_READ_ALL_ACTIONS = [
+    // 商机列表 + 商机详情打开时要读的东西
+    'listInquiries', 'getInquiry', 'getInquiryStatusFlow', 'listDispatches', 'getDispatchCoverage', 'shareLinks',
+    'compareInquiry', 'exportInquiryExcel',
+    // 供应商报价 / 对客报价（报价单、发票打印页读的是 getCustomerQuote）
+    'listSupplierQuotes', 'getSupplierQuote', 'listCustomerQuotes', 'getCustomerQuote', 'listQuoteRevisions', 'getQuoteSupplierBreakdown',
+    // 订单 / 合同 / 送货单
+    'listOrders', 'getOrder', 'getContract', 'listDeliveryNotes', 'getDeliveryNote',
+    // 客户资料（税卡名称、NPWP、税卡地址）
+    'listCustomers', 'getCustomer',
+];
+
+/** 这个账号是不是「只读看全公司」：管理员 / 财务本来就是全公司，不算在这里 */
+function canReadAllBranches(?array $user): bool
+{
+    return $user && !isGlobalRole($user) && (int) ($user['can_tax_invoice'] ?? 0) === 1;
+}
+
+/** 这次请求是不是按「只读看全公司」放行：账号有这个资格，而且调的是清单里的只读接口 */
+function branchReadAll(?array $user): bool
+{
+    return canReadAllBranches($user) && in_array((string) ($GLOBALS['XX_ACTION'] ?? ''), BRANCH_READ_ALL_ACTIONS, true);
 }
 
 /** 拼「只看本分公司客户」：$customerIdExpr 是查询里代表 customer_id 的表达式，如 'o.customer_id' */
@@ -191,6 +227,8 @@ function branchOfEntity(PDO $pdo, string $entity, int $id): int
 function branchGuard(PDO $pdo, ?array $user, string $action, array $input): void
 {
     $GLOBALS['XX_USER'] = $user;
+    // 这次请求调的是哪个接口：branchScopeId() 要靠它判断「可登记税票的账号只读看全公司」
+    $GLOBALS['XX_ACTION'] = $action;
     if (!$user) return;
     $refs = [];
     foreach (BRANCH_KEY_ENTITY as $key => $entity) {

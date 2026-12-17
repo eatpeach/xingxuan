@@ -19,6 +19,10 @@ mkdir -p "$TEST_DIR/backend/data"
 if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     php "$TEST_DIR/backend/tests/freight_alloc_test.php" > "$TEST_DIR/t1.log" 2>&1 || { cat "$TEST_DIR/t1.log"; echo "  ✗ 运费分摊测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     php "$TEST_DIR/backend/tests/invoice_flow_test.php" > "$TEST_DIR/t2.log" 2>&1 || { cat "$TEST_DIR/t2.log"; echo "  ✗ 报价 / 开票金额测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    # 分公司隔离（20261217）：可登记税票的账号只读看全公司，别的分公司的数据一律改不了
+    if [ -f "$TEST_DIR/backend/tests/branch_read_all_test.php" ]; then
+        php "$TEST_DIR/backend/tests/branch_read_all_test.php" > "$TEST_DIR/t3.log" 2>&1 || { cat "$TEST_DIR/t3.log"; echo "  ✗ 分公司隔离测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
     echo "  ✓ 测试全部通过"
 fi
 rm -rf "$TEST_DIR"
