@@ -92,8 +92,9 @@ export default function AssignOwnerButton({
 }
 
 /** 列表里显示归属人 */
-export function OwnerTag({ ownerId, users }: { ownerId: number; users: U[] }) {
+export function OwnerTag({ ownerId, users, name }: { ownerId: number; users: U[]; name?: string }) {
   if (!ownerId) return <Tag color="default">未指派</Tag>
   const u = users.find((x) => x.id === Number(ownerId))
-  return <Tag color="blue">{u ? u.name || u.username : `#${ownerId}`}</Tag>
+  // name：后端随客户一起给的归属人名字（别的分公司的同事不在自己的账号列表里）
+  return <Tag color="blue">{u ? u.name || u.username : name || `#${ownerId}`}</Tag>
 }

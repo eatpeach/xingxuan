@@ -45,7 +45,10 @@ function handle_listCustomers(PDO $pdo, array $input, array $user): void
             FROM customers c
             WHERE {$where}
             ORDER BY c.id DESC";
-    $sql = str_replace('FROM customers c', ', (SELECT ch.name FROM channels ch WHERE ch.id = c.channel_id) AS channel_name FROM customers c', $sql);
+    $sql = str_replace('FROM customers c', ', (SELECT ch.name FROM channels ch WHERE ch.id = c.channel_id) AS channel_name'
+        // 20261218：归属销售的名字。看全公司客户的账号拿不到别的分公司的账号列表，靠它显示名字
+        . ", (SELECT COALESCE(NULLIF(ou.name, ''), ou.username) FROM users ou WHERE ou.id = c.owner_id) AS owner_name"
+        . ' FROM customers c', $sql);
     $countSql = "SELECT COUNT(*) FROM customers c WHERE {$where}";
     $ret = paginate($pdo, $sql, $params, $page, $size, $countSql);
 

@@ -9,7 +9,7 @@ import {
   ProFormTextArea,
   ProTable,
 } from '@ant-design/pro-components'
-import { AutoComplete, Button, Col, Form, Popconfirm, Radio, Select, Space, Tag, Tooltip, Typography, message } from 'antd'
+import { AutoComplete, Button, Col, Descriptions, Form, Modal, Popconfirm, Radio, Select, Space, Tag, Tooltip, Typography, message } from 'antd'
 import { CopyOutlined, PlusOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
@@ -118,7 +118,7 @@ export default function CustomersPage() {
         r.is_mine ? (
           <Tag color="green">我的客户</Tag>
         ) : (
-          <OwnerTag ownerId={Number(v || 0)} users={staff} />
+          <OwnerTag ownerId={Number(v || 0)} users={staff} name={r.owner_name} />
         ),
     },
     {
@@ -243,11 +243,10 @@ export default function CustomersPage() {
         >
           新建商机
         </a>,
-        // 别人名下的客户只能看不能改。后端也会拦，这里先变灰，省得填半天才被拒
+        // 别人名下的客户只能看不能改。后端也会拦，所以这里不给「编辑」，给「查看」：
+        // 20261218 以前这里是一个灰掉的「编辑」，税号、税卡地址只在编辑框里才有，财务开税票时看不到
         role === 'sales' && !row.is_mine ? (
-          <Tooltip key="edit" title="这个客户不是你名下的，不能修改。需要接手请让管理员转交。">
-            <span style={{ color: '#bfbfbf', cursor: 'not-allowed' }}>编辑</span>
-          </Tooltip>
+          <ViewCustomer key="view" record={row} groupName={groupName(row)} staff={staff} />
         ) : (
           <EditCustomer key="edit" record={row} sources={sources} categories={categories} channels={channels} onOk={() => ref.current?.reloadAndRest?.()} />
         ),
@@ -331,6 +330,55 @@ export default function CustomersPage() {
       />
       <style>{`.cus-mine > td { background: #f6ffed !important; }`}</style>
     </PageContainer>
+  )
+}
+
+/**
+ * 只读的客户资料（20261218）。不是自己名下的客户改不了，但资料要能看全：
+ * 开税票要用公司名称（税卡名称）、税号 NPWP、税卡地址，这几项都能一键复制。
+ */
+function ViewCustomer({ record, groupName, staff }: { record: Customer; groupName: string; staff: any[] }) {
+  const [open, setOpen] = useState(false)
+  const r = record as any
+  const dash = <span style={{ color: '#bfbfbf' }}>-</span>
+  const copyable = (v: any) => (v ? <Typography.Text copyable={{ tooltips: ['复制', '已复制'] }}>{String(v)}</Typography.Text> : dash)
+  const plain = (v: any) => (v ? <span style={{ whiteSpace: 'pre-wrap' }}>{String(v)}</span> : dash)
+  return (
+    <>
+      <Tooltip title="这个客户不是你名下的，只能查看，不能修改。需要接手请让管理员转交。">
+        <a onClick={() => setOpen(true)}>查看</a>
+      </Tooltip>
+      <Modal
+        title={<span>客户资料 <Tag color="blue">编号 {record.code || '未分配'}</Tag></span>}
+        open={open}
+        onCancel={() => setOpen(false)}
+        footer={<Button onClick={() => setOpen(false)}>关闭</Button>}
+        width={720}
+        destroyOnClose
+      >
+        <Descriptions column={2} bordered size="small" labelStyle={{ width: 150 }}>
+          <Descriptions.Item label="客户名 / 简称">{plain(record.short_name || record.name)}</Descriptions.Item>
+          <Descriptions.Item label="群名">{copyable(groupName)}</Descriptions.Item>
+          <Descriptions.Item label="公司名称（税卡名称）" span={2}>{copyable(record.company)}</Descriptions.Item>
+          <Descriptions.Item label="税号 NPWP" span={2}>{copyable(r.tax_no)}</Descriptions.Item>
+          <Descriptions.Item label="税卡地址" span={2}>{copyable(r.tax_address)}</Descriptions.Item>
+          <Descriptions.Item label="项目地址" span={2}>{copyable(record.address)}</Descriptions.Item>
+          {getBranches().length > 1 && (
+            <Descriptions.Item label="所属分公司">{branchShort(r.branch_id || 1)}</Descriptions.Item>
+          )}
+          <Descriptions.Item label="归属销售">
+            <OwnerTag ownerId={Number(record.owner_id || 0)} users={staff} name={r.owner_name} />
+          </Descriptions.Item>
+          <Descriptions.Item label="微信">{plain(record.wechat)}</Descriptions.Item>
+          <Descriptions.Item label="客户分类">{plain(r.category)}</Descriptions.Item>
+          <Descriptions.Item label="客户来源" span={2}>
+            {record.source === CHANNEL_SOURCE ? `渠道 · ${r.channel_name || '-'}` : plain(record.source)}
+          </Descriptions.Item>
+          <Descriptions.Item label="建材需求" span={2}>{plain(record.material_needs)}</Descriptions.Item>
+          <Descriptions.Item label="备注" span={2}>{plain(record.remark)}</Descriptions.Item>
+        </Descriptions>
+      </Modal>
+    </>
   )
 }
 

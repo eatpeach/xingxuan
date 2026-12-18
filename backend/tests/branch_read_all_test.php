@@ -44,7 +44,8 @@ $pdo->exec("INSERT INTO users (id, username, password_hash, name, role, branch_i
     (204, 'smg_t', 'x', '三宝垄销售', 'sales', 2, 0),
     (205, 'smgtax_t', 'x', '三宝垄税票', 'sales', 2, 1)");
 // 客户：1 雅加达的，2 三宝垄的；各有一个商机和一张报价单
-$pdo->exec("INSERT INTO customers (id, name, code, branch_id, owner_id) VALUES (1, '雅加达客户', '10001', 1, 203), (2, '三宝垄客户', '10002', 2, 204)");
+$pdo->exec("INSERT INTO customers (id, name, code, branch_id, owner_id, tax_no, tax_address) VALUES
+    (1, '雅加达客户', '10001', 1, 203, '', ''), (2, '三宝垄客户', '10002', 2, 204, '0123456789012345', 'Jl. Uji Semarang')");
 $pdo->exec("INSERT INTO inquiries (id, no, customer_id, title, status, created_by, owner_id, currency) VALUES
     (1, 'XQ-T1', 1, '雅加达商机', 'quoted', 203, 203, 'IDR'),
     (2, 'SMXQ-T2', 2, '三宝垄商机', 'quoted', 204, 204, 'IDR')");
@@ -64,6 +65,10 @@ $r = $call('handle_getCustomerQuote', ['id' => 2], 202);
 $ok('三宝垄的报价单 / 发票能打开', !empty($r['success']), $r['message'] ?? '');
 $r = $call('handle_listCustomers', [], 202);
 $ok('客户列表里两家分公司的都有', !empty($r['success']) && count(array_intersect([1, 2], $ids($r))) === 2, json_encode($ids($r)));
+$smg = null;
+foreach (($r['items'] ?? []) as $x) if ((int) $x['id'] === 2) $smg = $x;
+$ok('列表里带着三宝垄客户的税号和税卡地址（开税票要用）', $smg && ($smg['tax_no'] ?? null) === '0123456789012345' && ($smg['tax_address'] ?? null) === 'Jl. Uji Semarang');
+$ok('列表里带着归属销售的名字（不是只有账号编号）', $smg && ($smg['owner_name'] ?? '') === '三宝垄销售', json_encode($smg['owner_name'] ?? null, JSON_UNESCAPED_UNICODE));
 $r = $call('handle_getCustomer', ['id' => 2], 202);
 $ok('三宝垄客户的资料能打开', !empty($r['success']), $r['message'] ?? '');
 
