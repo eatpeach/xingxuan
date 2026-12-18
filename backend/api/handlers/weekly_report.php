@@ -182,21 +182,32 @@ function handle_weeklyReport(PDO $pdo, array $input, array $user): void
 
     // ---------- 3. 本周进线 ----------
     $st = $pdo->prepare("SELECT l.id, l.lead_date, l.name, l.source, l.level, l.status, l.demand_status, l.demand, l.owner_id,
-            l.converted_customer_id, l.created_at, l.next_follow_at, l.remark, u.name AS owner_name
+            l.converted_customer_id, l.created_at, l.next_follow_at, l.remark, l.sheet, l.status_notes, l.lead_type, u.name AS owner_name
         FROM leads l LEFT JOIN users u ON u.id = l.owner_id
         WHERE {$leadTime} >= ? AND {$leadTime} < ?{$leadScope}
         ORDER BY {$leadTime} DESC");
     $st->execute([$w['start'], $w['end']]);
     $leads = $st->fetchAll();
     $overdueDays = _leadOverdueDays($pdo);
-    $leadBy = ['owner' => [], 'source' => [], 'level' => []];
+    $leadBy = ['owner' => [], 'source' => [], 'level' => [], 'tag' => []];
     foreach ($leads as &$l) {
         $l['owner_name'] = (string) ($l['owner_name'] ?: '未分配');
         $p = _leadProgress($pdo, (int) $l['id'], $l, $overdueDays);
         $l['todo'] = (string) ($p['todo'] ?? '');
+        // 进线表格（20261218）：表格里的进线没有九步进度，周报里看它最新一条状态
+        $notes = array_values(array_filter(_leadNotes($l['status_notes'] ?? ''), fn ($x) => trim($x) !== ''));
+        $l['sheet_mode'] = !empty($p['sheet_mode']);
+        $l['last_note'] = $notes ? (string) end($notes) : '';
+        unset($l['status_notes']);
         $l['progress'] = $p['progress'] ?? null;
         $l['overdue'] = !empty($p['overdue']);
-        foreach (['owner' => $l['owner_name'], 'source' => (string) ($l['source'] ?: 'other'), 'level' => (string) ($l['level'] ?: 'normal')] as $dim => $key) {
+        // 表格里的进线不分「精准 / 潜在 / 普通」，分的是需求标签（客户 / 厂家 / 物流）；老流程留下的几条仍按原来的级别数
+        $l['tag'] = $l['sheet_mode'] ? (trim((string) $l['lead_type']) !== '' ? trim((string) $l['lead_type']) : '没标') : '';
+        $dims = ['owner' => $l['owner_name'], 'source' => (string) ($l['source'] ?: 'other')];
+        if ($l['sheet_mode']) $dims['tag'] = $l['tag'];
+        else $dims['level'] = (string) ($l['level'] ?: 'normal');
+        unset($l['lead_type']);
+        foreach ($dims as $dim => $key) {
             $leadBy[$dim][$key] = ($leadBy[$dim][$key] ?? 0) + 1;
         }
     }
@@ -209,7 +220,7 @@ function handle_weeklyReport(PDO $pdo, array $input, array $user): void
     // ---------- 4. 下周要跟进 ----------
     // 进线：所有没走完的（不只本周的），超时的排前面
     $st = $pdo->query("SELECT l.id, l.lead_date, l.name, l.source, l.level, l.status, l.demand_status, l.owner_id,
-            l.next_follow_at, l.created_at, u.name AS owner_name
+            l.next_follow_at, l.created_at, l.sheet, u.name AS owner_name
         FROM leads l LEFT JOIN users u ON u.id = l.owner_id
         WHERE l.status NOT IN ('won','paused','invalid') AND COALESCE(l.demand_status, 'has') != 'none'{$leadScope}
         ORDER BY l.id DESC LIMIT 300");

@@ -63,6 +63,10 @@ export default function WeeklyReportPage() {
   const prev = trend.length >= 2 ? trend[trend.length - 2] : null
   const leads: any[] = data?.leads || []
   const preciseCount = leads.filter((l) => l.level === 'precise').length
+  // 20261218：进线改成表格以后不分精准 / 潜在，看需求标签标了「客户」的有几条
+  const leadHeadline = leads.some((l) => l.sheet_mode)
+    ? `标「客户」的 ${leads.filter((l) => l.sheet_mode && l.tag === '客户').length} 条`
+    : `精准客户 ${preciseCount} 条`
   const pendingIdr = (data?.pending_total || []).find((t: any) => t.currency === 'IDR')
 
   const rangeText = week
@@ -79,7 +83,7 @@ export default function WeeklyReportPage() {
     L.push(`- 到账：${idr?.orders || 0} 单，${tiao(idr?.amount || 0)}${prev ? `（上周 ${prev.orders} 单，${tiao(prev.amount)}）` : ''}`)
     others.forEach((t: any) => L.push(`- ${t.currency} 到账：${t.orders} 单，${tiao(t.amount, t.currency)}`))
     if (idr) L.push(`- 毛利：${tiao(idr.profit)}，毛利率 ${pct(idr.margin_pct)}（已核算 ${idr.profit_orders}/${idr.orders} 单${idr.no_profit_orders ? `，${idr.no_profit_orders} 单没填真实成本未计入` : ''}）`)
-    L.push(`- 进线：${leads.length} 条，其中精准客户 ${preciseCount} 条${prev ? `（上周 ${prev.leads} 条）` : ''}`)
+    L.push(`- 进线：${leads.length} 条，其中${leadHeadline}${prev ? `（上周 ${prev.leads} 条）` : ''}`)
     L.push(`- 新商机 ${data.other.new_inquiries} 个，发出报价 ${data.other.quotes_sent} 张，新客户 ${data.other.new_customers} 个`)
     L.push('')
     L.push('二、业绩（按负责人）')
@@ -101,7 +105,7 @@ export default function WeeklyReportPage() {
     ;(data.pending || []).slice(0, 8).forEach((p: any) => L.push(`- 催款 ${p.customer_name}${p.customer_code ? `（${p.customer_code}）` : ''}：${tiao(p.total_amount, p.currency)}，开单 ${p.days} 天未到账 — ${p.owner}`))
     if ((data.need_cost || []).length) L.push(`- 补成本：${data.need_cost.length} 张到账单没填真实成本，毛利没算全`)
     return L.join('\n')
-  }, [data, week, rangeText, idr, others, prev, leads, preciseCount])
+  }, [data, week, rangeText, idr, others, prev, leads, leadHeadline])
 
   const maxAmt = Math.max(1, ...trend.map((t) => t.amount))
   const maxLeads = Math.max(1, ...trend.map((t) => t.leads))
@@ -156,7 +160,7 @@ export default function WeeklyReportPage() {
                 <Card className="kpi" style={{ height: "100%" }}>
                   <div className="k">本周进线</div>
                   <div className="v">{leads.length} <small>条</small></div>
-                  <div className="s">精准客户 {preciseCount}{prev ? ` · 上周 ${prev.leads} 条` : ''}</div>
+                  <div className="s">{leadHeadline}{prev ? ` · 上周 ${prev.leads} 条` : ''}</div>
                 </Card>
               </Col>
               <Col xs={12} md={6}>
@@ -277,6 +281,7 @@ export default function WeeklyReportPage() {
                   <div className="chips">
                     {(data.lead_by?.owner || []).map((x: any) => <Tag key={'o' + x.key} color="blue">{x.key} {x.count}</Tag>)}
                     {(data.lead_by?.source || []).map((x: any) => <Tag key={'s' + x.key}>{SOURCE_LABEL[x.key] || x.key} {x.count}</Tag>)}
+                    {(data.lead_by?.tag || []).map((x: any) => <Tag key={'t' + x.key} color={x.key === '客户' ? 'red' : undefined}>{x.key} {x.count}</Tag>)}
                     {(data.lead_by?.level || []).map((x: any) => <Tag key={'l' + x.key} color={x.key === 'precise' ? 'red' : undefined}>{LEVEL_LABEL[x.key] || x.key} {x.count}</Tag>)}
                   </div>
                   <Table
@@ -284,14 +289,17 @@ export default function WeeklyReportPage() {
                     rowKey="id"
                     dataSource={leads}
                     pagination={leads.length > 15 ? { pageSize: 15 } : false}
-                    scroll={{ x: 640 }}
+                    scroll={{ x: 680 }}
                     locale={{ emptyText: '本周「进线跟进」里没有新记录。进线要录进系统，这里才统计得到。' }}
                     columns={[
                       { title: '日期', dataIndex: 'lead_date', width: 90, render: (v: string) => dayjs(v).format('M/D') },
                       { title: '客户', dataIndex: 'name', render: (v: string, r: any) => <span>{v}{r.level === 'precise' && <Tag color="red" style={{ marginLeft: 6 }}>精准</Tag>}</span> },
                       { title: '负责人', dataIndex: 'owner_name', width: 90 },
                       { title: '来源', dataIndex: 'source', width: 80, render: (v: string) => SOURCE_LABEL[v] || v || '-' },
-                      { title: '进度', width: 190, render: (_: any, r: any) => (r.todo ? <Tag color={r.overdue ? 'red' : 'orange'}>{r.todo}</Tag> : <Tag color="green">已走完</Tag>) },
+                      // 20261218：进线改成表格以后没有九步进度了，这里看它最新一条状态
+                      { title: '最新状态', width: 230, ellipsis: true, render: (_: any, r: any) => (r.sheet_mode
+                        ? (r.last_note ? <span title={r.last_note}>{r.last_note}</span> : <span className="muted small">还没写状态</span>)
+                        : (r.todo ? <Tag color={r.overdue ? 'red' : 'orange'}>{r.todo}</Tag> : <Tag color="green">已走完</Tag>)) },
                     ]}
                   />
                 </Card>

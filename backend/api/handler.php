@@ -145,6 +145,12 @@ switch ($action) {
     case 'undoLeadStep':       handle_undoLeadStep($pdo, $input, $user); break;
     case 'addLeadFollow':      handle_addLeadFollow($pdo, $input, $user); break;
     case 'leadStats':          handle_leadStats($pdo, $input, $user); break;
+    // 进线表格（20261218）
+    case 'listLeadSheet':      handle_listLeadSheet($pdo, $input, $user); break;
+    case 'saveLeadCell':       handle_saveLeadCell($pdo, $input, $user); break;
+    case 'addLeadRow':         handle_addLeadRow($pdo, $input, $user); break;
+    case 'deleteLeadRow':      handle_deleteLeadRow($pdo, $input, $user); break;
+    case 'importLeadRows':     handle_importLeadRows($pdo, $input, $user); break;
     case 'wecomTest':          handle_wecomTest($pdo, $input, $user); break;
 
     // ========== suppliers ==========

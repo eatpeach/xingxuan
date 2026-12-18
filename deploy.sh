@@ -35,6 +35,9 @@ if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     if [ -f "$TEST_DIR/backend/tests/track_test.php" ]; then
         php "$TEST_DIR/backend/tests/track_test.php" > "$TEST_DIR/t6.log" 2>&1 || { cat "$TEST_DIR/t6.log"; echo "  ✗ 客户进度页测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     fi
+    if [ -f "$TEST_DIR/backend/tests/lead_sheet_test.php" ]; then
+        php "$TEST_DIR/backend/tests/lead_sheet_test.php" > "$TEST_DIR/t7.log" 2>&1 || { cat "$TEST_DIR/t7.log"; echo "  ✗ 进线表格测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
     echo "  ✓ 测试全部通过"
 fi
 rm -rf "$TEST_DIR"

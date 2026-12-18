@@ -637,6 +637,16 @@ git push
 - 谁的客户：从谁的进线转化来（`leads.converted_customer_id`）算谁的，否则算客户负责人。进线按进线日期算周，当天录的精确到录入时间。
 - 只读接口；销售账号只看自己名下的客户和自己的进线。测试 `backend/tests/weekly_report_test.php`。
 
+**12. 进线跟进改成表格（12-18）**：`handlers/lead.php` 末尾「进线表格」一节 + `pages/Leads.tsx` + `utils/leadSheet.ts`。
+- 原来的九步流程、红色待办、超时提醒**不再用了**（团队实际一直在共享表格里记）。老的表（`lead_steps` / `lead_follows`）和老接口都留着没删，
+  老进线第一次打开页面时自动并进表格（`_leadAdoptLegacy`，幂等，不动老字段）。不要再往九步流程上加功能。
+- 一个负责人一个标签页（`leads.sheet`，如「小王客户」），固定列后面是 状态1、状态2…（`leads.status_notes`，JSON 数组，一次跟进一格）。
+  **一次只存一格**（`saveLeadCell`），所以两个人同时改同一行的不同格子不会互相盖掉；页面每 20 秒自动刷新。
+- 同一个分公司里所有人都能看、能改所有标签页（它就是一张共享表）；分公司之间照旧隔开。批量导入（`importLeadRows`）只许管理员。
+- 标签页叫「某某客户」，这一页新加的行在周报里算到叫「某某」的同事名下（`_leadSheetOwner`）。周报对表格里的进线看「最新状态」和需求标签，不看九步进度。
+- 🔴 进线数据是真实客户资料：只通过页面上的「导入」进库，**不要把导入文件、截图、任何一条真实进线提交进仓库**（测试里用的都是编的）。
+- 测试：`backend/tests/lead_sheet_test.php`、`frontend/tests/leadSheet.test.ts`。
+
 ### F. 数据操作规范
 
 - 一律 PHP 脚本放 scripts/data-fixes/，幂等 + 无参 dry-run + --apply 真执行

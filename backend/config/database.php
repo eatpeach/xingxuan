@@ -1482,6 +1482,16 @@ class Database
         }
         $pdo->exec("CREATE INDEX IF NOT EXISTS idx_leads_referrer ON leads(referrer_lead_id)");
 
+        /* 进线表格（20261218）：进线跟进页改成和团队一直在用的那张共享表格同一个格式。
+         * sheet = 在哪个标签页（小李客户 / 小王客户…）；src_channel = 进线来源；handler = 对接人；
+         * status_notes = 状态1、状态2…（JSON 数组，一格一条）；row_mark = 整行标灰 / 标红。
+         * 进线平台沿用 source，需求标签沿用 lead_type，需求描述沿用 demand。
+         * 九步流程的表和数据都不删，只是页面不再用（见 handlers/lead.php 文件头）。 */
+        foreach (['sheet', 'src_channel', 'handler', 'status_notes', 'row_mark'] as $col) {
+            if (!in_array($col, $ldCols, true)) $pdo->exec("ALTER TABLE leads ADD COLUMN {$col} TEXT DEFAULT ''");
+        }
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_leads_sheet ON leads(sheet)");
+
         // 首页横幅幻灯片
         $pdo->exec("CREATE TABLE IF NOT EXISTS banners (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
