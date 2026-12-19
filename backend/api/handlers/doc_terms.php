@@ -11,14 +11,40 @@
  *   自己写的句子交给 AI 翻，翻不出来就先存中文并提示（打印英文 / 印尼文版时那一条会显示中文）。
  *
  * 回滚：删掉本文件和路由；doc_terms 列留着不影响任何功能，发票回到默认条款。
+ *
+ * 20261219：交货地的默认从「工厂自提」改成「送货到客户指定地址」（实际几乎每张都是送货，跟单每次都要手改）。
+ * 🔴 发票是对外的正式单据：这之前开出去、没单独改过交货地的发票，当时印的是「工厂自提」，不能因为默认值换了就跟着变。
+ *    所以默认值按开票时间分：DOC_TERM_PLACE_SWITCH_AT 之前开的仍是「工厂自提」，之后开的（和还没开票的）是新默认。
+ *    前端同一条规则在 frontend/src/utils/docTerms.ts，两边的时间点必须一样；以后再换默认，照这个办法再加一个时间点，别直接改。
  */
 
-const DOC_TERM_DEFAULT_CN = ['payment' => '付清全款后发货', 'lead' => '现货', 'place' => '工厂自提'];
+const DOC_TERM_DEFAULT_CN = ['payment' => '付清全款后发货', 'lead' => '现货', 'place' => '送货到客户指定地址'];
+const DOC_TERM_PLACE_LEGACY_CN = '工厂自提';
+const DOC_TERM_PLACE_SWITCH_AT = '2026-12-19 13:00:00';   // 库里存的是北京时间（= 雅加达 12:00）
+
+/** 这张单三条条款的默认写法（中文）。$invoiceIssuedAt = customer_quotes.invoice_issued_at，没开票传空 */
+function docTermDefaults(?string $invoiceIssuedAt): array
+{
+    $d = DOC_TERM_DEFAULT_CN;
+    $t = trim((string) $invoiceIssuedAt);
+    if ($t !== '' && strcmp($t, DOC_TERM_PLACE_SWITCH_AT) < 0) $d['place'] = DOC_TERM_PLACE_LEGACY_CN;
+    return $d;
+}
+
+/**
+ * 去掉句尾的句号。不能用 rtrim($s, '。.')：rtrim 是按字节删的，「。」的三个字节里有 0x80，
+ * 而「址」的最后一个字节也是 0x80——「送货到客户指定地址」会被削掉一个字节变成乱码，
+ * 结果认不出是常用写法、也认不出和默认一样（20261219 改默认时发现的）。
+ */
+function _docTermStripDot(string $s): string
+{
+    return trim((string) preg_replace('/[。.\s]+$/u', '', trim($s)));
+}
 
 /** 常用写法的固定译法；不认识的返回 null（交给 AI） */
 function _docTermPreset(string $key, string $cn): ?array
 {
-    $t = trim(rtrim(trim($cn), '。.'));
+    $t = _docTermStripDot($cn);
     $n = '(\d+(?:\.\d+)?)';
     if ($key === 'payment') {
         if ($t === '付清全款后发货') return ['en' => 'full payment before shipment.', 'id' => 'dilunasi sebelum pengiriman.'];
@@ -96,7 +122,7 @@ P;
 function handle_saveQuoteDocTerms(PDO $pdo, array $input, array $user): void
 {
     $qid = (int) ($input['quote_id'] ?? 0);
-    $st = $pdo->prepare("SELECT id, doc_terms FROM customer_quotes WHERE id = ?");
+    $st = $pdo->prepare("SELECT id, doc_terms, invoice_issued_at FROM customer_quotes WHERE id = ?");
     $st->execute([$qid]);
     $q = $st->fetch();
     if (!$q) jsonError('单据不存在', 404);
@@ -104,10 +130,10 @@ function handle_saveQuoteDocTerms(PDO $pdo, array $input, array $user): void
 
     $terms = [];
     $todo = [];
-    foreach (DOC_TERM_DEFAULT_CN as $key => $defCn) {
+    foreach (docTermDefaults($q['invoice_issued_at'] ?? null) as $key => $defCn) {
         $cn = trim(preg_replace('/\s+/u', ' ', (string) ($input[$key] ?? '')));
         if (mb_strlen($cn) > 300) jsonError('条款太长了，每条最多 300 个字');
-        if ($cn === '' || rtrim($cn, '。.') === $defCn) continue;          // 用默认
+        if ($cn === '' || _docTermStripDot($cn) === $defCn) continue;       // 用默认
         // 没改过的沿用上次的译文（不重复花钱翻，也保住人工核对过的结果）
         if (($old[$key]['cn'] ?? null) === $cn && !empty($old[$key]['en']) && !empty($old[$key]['id'])) {
             $terms[$key] = $old[$key];

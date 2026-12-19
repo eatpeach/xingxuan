@@ -6,6 +6,7 @@ import { DownloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import ItemTranslateModal from './inquiry/ItemTranslate'
 import { checkInvoiceDoc } from '../utils/docCheck'
+import { docTermPlaceDefault, PLACE_DELIVER, PLACE_PICKUP } from '../utils/docTerms'
 import { getPrintLang, PRINT_LANGS, pt, setPrintLang, itemName, itemSpec, itemBrand, itemModel, unitText, untranslatedCount, type PrintLang } from './printI18n'
 // @ts-ignore
 import html2canvas from 'html2canvas'
@@ -20,10 +21,11 @@ import jsPDF from 'jspdf'
  * 修改发票下方的三条条款（20261209）：结算方式 / 交货期 / 交货地。
  * 只改这一张单；可以从常用写法里选，也可以自己写。运费那一条不在这里改（在商机的报价里改运费方式）。
  */
-function DocTermsModal({ quoteId, value, customerAddress, onClose, onSaved }: {
+function DocTermsModal({ quoteId, value, customerAddress, placeDefault, onClose, onSaved }: {
   quoteId: number
   value: { payment: string; lead: string; place: string }
   customerAddress: string
+  placeDefault: string
   onClose: () => void
   onSaved: () => void
 }) {
@@ -67,10 +69,10 @@ function DocTermsModal({ quoteId, value, customerAddress, onClose, onSaved }: {
             <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="例：付款后 7 天内交货" />
           </AutoComplete>
         </Form.Item>
-        <Form.Item name="place" label="交货地" extra="默认：工厂自提。送到客户那里就写「送货到客户地址：」加上地址">
+        <Form.Item name="place" label="交货地" extra={`默认：${placeDefault}。要把地址印上去就写「送货到客户地址：」加上地址`}>
           <AutoComplete
             allowClear
-            options={opt(['工厂自提', ...(customerAddress ? [`送货到客户地址：${customerAddress}`] : []), '送货到客户指定地址'])}
+            options={opt([PLACE_DELIVER.cn, ...(customerAddress ? [`送货到客户地址：${customerAddress}`] : []), PLACE_PICKUP.cn])}
           >
             <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="例：送货到客户地址：Jl. ..." />
           </AutoComplete>
@@ -231,11 +233,13 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
 
   // 默认条款：中文 / English / Bahasa 三语（system_settings.invoice_terms 可覆盖：
   // JSON 数组，每条 [中文, 印尼文] 或 [中文, 英文, 印尼文]；只有两列时英文版回落显示印尼文）
+  const placeDef = docTermPlaceDefault(data.invoice_issued_at)
   const defaultTerms: string[][] = [
     ['结算方式：付清全款后发货', 'Payment terms: full payment before shipment.', 'Cara pembayaran: dilunasi sebelum pengiriman.'],
     ['交货期：现货。', 'Delivery: ready stock.', 'Waktu pengiriman: barang ready stock.'],
     ['按照中国标准，如有异议应当天提出。', 'Products follow Chinese standards; any objection must be raised on the same day.', 'Standarisasi China, keberatan diajukan pada hari yang sama.'],
-    ['交货地：工厂自提。', 'Place of delivery: pick-up at the factory.', 'Tempat penyerahan barang: diambil sendiri di pabrik.'],
+    // 20261219：默认送货到客户指定地址；这之前开的发票仍是工厂自提（见 utils/docTerms.ts）
+    [`交货地：${placeDef.cn}。`, `Place of delivery: ${placeDef.en}`, `Tempat penyerahan barang: ${placeDef.id}`],
     ['付款在银行账户收到后视为有效。', 'Payment is valid once received in our bank account.', 'Pembayaran dianggap sah setelah diterima di rekening bank.'],
   ]
   let terms = defaultTerms
@@ -399,9 +403,10 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
           value={{
             payment: docTerms.payment?.cn || '付清全款后发货',
             lead: docTerms.lead?.cn || '现货',
-            place: docTerms.place?.cn || '工厂自提',
+            place: docTerms.place?.cn || placeDef.cn,
           }}
           customerAddress={String(data.invoice_customer_address || data.customer_address || '').trim()}
+          placeDefault={placeDef.cn}
           onClose={() => setTermsOpen(false)}
           onSaved={() => { setTermsOpen(false); reloadItems() }}
         />

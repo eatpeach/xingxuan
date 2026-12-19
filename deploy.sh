@@ -35,6 +35,10 @@ if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     if [ -f "$TEST_DIR/backend/tests/track_test.php" ]; then
         php "$TEST_DIR/backend/tests/track_test.php" > "$TEST_DIR/t6.log" 2>&1 || { cat "$TEST_DIR/t6.log"; echo "  ✗ 客户进度页测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     fi
+    # 发票条款默认值（20261219）：交货地默认送货到客户指定地址；改默认之前开出去的发票不跟着变
+    if [ -f "$TEST_DIR/backend/tests/doc_terms_test.php" ]; then
+        php "$TEST_DIR/backend/tests/doc_terms_test.php" > "$TEST_DIR/t8.log" 2>&1 || { cat "$TEST_DIR/t8.log"; echo "  ✗ 发票条款测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
     if [ -f "$TEST_DIR/backend/tests/lead_sheet_test.php" ]; then
         php "$TEST_DIR/backend/tests/lead_sheet_test.php" > "$TEST_DIR/t7.log" 2>&1 || { cat "$TEST_DIR/t7.log"; echo "  ✗ 进线表格测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     fi
