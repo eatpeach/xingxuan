@@ -3,13 +3,12 @@ import { useParams } from 'react-router-dom'
 import { Button, Segmented, Spin, message } from 'antd'
 import { DownloadOutlined, FileExcelOutlined, PictureOutlined } from '@ant-design/icons'
 import { api } from '../api'
+import { exportPaperPdf } from '../utils/pdfExport'
 import ItemTranslateModal from './inquiry/ItemTranslate'
 import { checkQuoteDoc } from '../utils/docCheck'
 import { currencyLabel, getPrintLang, PRINT_LANGS, pt, setPrintLang, itemName, itemSpec, itemBrand, itemModel, unitText, untranslatedCount, type PrintLang } from './printI18n'
 // @ts-ignore
 import html2canvas from 'html2canvas'
-// @ts-ignore
-import jsPDF from 'jspdf'
 
 /**
  * 客户报价单 导出 PDF 页
@@ -130,52 +129,14 @@ export default function QuotePrintPage() {
   const taxAmount = !hasTax ? 0 : taxIncluded ? total - netAmount : total * taxRate
   const grandTotal = !hasTax || taxIncluded ? total : total + taxAmount
 
-  // 与发票页同一套实现（html2canvas 截图 → jsPDF 按 A4 切页），避免再引入 html2pdf.js
+  // 与发票页同一套实现（html2canvas 截图 → 按 A4 分页，换页点避开字和表格行），避免再引入 html2pdf.js
   const exportPdf = async () => {
     if (exportBlocked) return // 金额自检没通过 / 还有中文没翻，不许导出
     if (!paperRef.current) return
     setExporting(true)
     try {
-      const canvas = await html2canvas(paperRef.current, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-      })
-      const pdf = new jsPDF('p', 'mm', 'a4')
-      const margin = 8 // mm 留白
-      const contentW = pdf.internal.pageSize.getWidth() - margin * 2
-      const contentH = pdf.internal.pageSize.getHeight() - margin * 2
-      const imgH = (canvas.height * contentW) / canvas.width
-
-      if (imgH <= contentH) {
-        pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', margin, margin, contentW, imgH)
-      } else {
-        // 超长 → 按页切片
-        const pageImgH = (canvas.width * contentH) / contentW // 每页对应原图高度
-        const totalPages = Math.ceil(canvas.height / pageImgH)
-        for (let i = 0; i < totalPages; i++) {
-          if (i > 0) pdf.addPage()
-          const sy = i * pageImgH
-          const sh = Math.min(pageImgH, canvas.height - sy)
-          const slice = document.createElement('canvas')
-          slice.width = canvas.width
-          slice.height = sh
-          const ctx = slice.getContext('2d')!
-          ctx.fillStyle = '#ffffff'
-          ctx.fillRect(0, 0, slice.width, slice.height)
-          ctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, canvas.width, sh)
-          pdf.addImage(
-            slice.toDataURL('image/jpeg', 0.95),
-            'JPEG',
-            margin,
-            margin,
-            contentW,
-            (sh * contentW) / canvas.width,
-          )
-        }
-      }
-      pdf.save(`${data.no || 'quotation'}.pdf`)
+      // 换页不再从字、表格行、合计中间切开（20261221，见 utils/pdfExport.ts）
+      await exportPaperPdf(paperRef.current, `${data.no || 'quotation'}.pdf`)
     } catch (e: any) {
       message.error('导出失败：' + (e?.message || ''))
     } finally {
@@ -375,11 +336,11 @@ export default function QuotePrintPage() {
                 否则会出现「小计 = 合计、税额 VAT 0% = 0」这种废话行 */}
             {hasTax && (
               <>
-                <tr className="q-sum">
+                <tr className="q-sum" data-pdf-group="totals">
                   <td colSpan={sumSpan} className="num">{L('subtotalExTax')}</td>
                   <td className="num">{fmt(netAmount)}</td>
                 </tr>
-                <tr className="q-sum">
+                <tr className="q-sum" data-pdf-group="totals">
                   <td colSpan={sumSpan} className="num">
                     {L('taxAmount')} · VAT {(taxRate * 100).toFixed((taxRate * 100) % 1 === 0 ? 0 : 2)}%
                   </td>
@@ -387,7 +348,7 @@ export default function QuotePrintPage() {
                 </tr>
               </>
             )}
-            <tr className="q-grand">
+            <tr className="q-grand" data-pdf-group="totals">
               <td colSpan={sumSpan} className="num">
                 {/* 税只有加和没有两种；存量的价内含税单据仍走 totalIncl，不改历史单据的口径 */}
                 {!hasTax ? L('totalLabel') : taxIncluded ? L('totalIncl') : L('totalAfterTax')}
@@ -398,13 +359,13 @@ export default function QuotePrintPage() {
         </table>
 
         {currency === 'CNY' && lang === 'cn' && (
-          <div className="q-upper">
+          <div className="q-upper" data-pdf-keep>
             人民币（大写）：<strong>{numberToChinese(grandTotal)}</strong>
           </div>
         )}
 
         {/* 说明 / 条款 */}
-        <div className="q-notes">
+        <div className="q-notes" data-pdf-keep>
           {hasTax && (
             <div>* {taxIncluded ? L('noteTaxIncl') : L('noteTaxExcl')} (VAT {(taxRate * 100).toFixed((taxRate * 100) % 1 === 0 ? 0 : 2)}%)</div>
           )}
@@ -437,7 +398,7 @@ export default function QuotePrintPage() {
         </div>
 
         {/* 页脚 */}
-        <div className="q-foot">
+        <div className="q-foot" data-pdf-keep>
           <img className="q-foot-logo" src={logoPath} alt="" onError={hideBrokenImg} />
           <div>
             <div className="q-foot-name">{companyName} · {L('companySlogan')}</div>
@@ -555,5 +516,7 @@ const printStyles = `
   .no-print { display: none !important; }
   .doc-paper { box-shadow: none; width: 100%; padding: 20px; }
   .q-table tr, .q-table thead { page-break-inside: avoid; }
+  .q-table thead { display: table-header-group; }
+  [data-pdf-keep] { break-inside: avoid; page-break-inside: avoid; }
 }
 `

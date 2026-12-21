@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "npm test && tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/freight.test.ts tests/docCheck.test.ts tests/printLang.test.ts tests/deposit.test.ts tests/costing.test.ts tests/leadSheet.test.ts tests/docTerms.test.ts"
+    "test": "node --test tests/freight.test.ts tests/docCheck.test.ts tests/printLang.test.ts tests/deposit.test.ts tests/costing.test.ts tests/leadSheet.test.ts tests/docTerms.test.ts tests/pdfPages.test.ts"
   },
   "dependencies": {
     "@ant-design/icons": "^5.3.0",

@@ -4,10 +4,7 @@ import { Button, Segmented, Spin, message } from 'antd'
 import { DownloadOutlined, PrinterOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { docLine } from '../utils/docCheck'
-// @ts-ignore
-import html2canvas from 'html2canvas'
-// @ts-ignore
-import jsPDF from 'jspdf'
+import { exportPaperPdf } from '../utils/pdfExport'
 
 /**
  * 合同打印 / 导出 PDF 页（20261120）
@@ -73,27 +70,8 @@ export default function ContractPrintPage() {
     if (!paperRef.current) return
     setExporting(true)
     try {
-      const canvas = await html2canvas(paperRef.current, { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false })
-      const pdf = new jsPDF('p', 'mm', 'a4')
-      const margin = 8
-      const contentW = pdf.internal.pageSize.getWidth() - margin * 2
-      const contentH = pdf.internal.pageSize.getHeight() - margin * 2
-      const pageImgH = (canvas.width * contentH) / contentW
-      const totalPages = Math.max(1, Math.ceil(canvas.height / pageImgH))
-      for (let i = 0; i < totalPages; i++) {
-        if (i > 0) pdf.addPage()
-        const sy = i * pageImgH
-        const sh = Math.min(pageImgH, canvas.height - sy)
-        const slice = document.createElement('canvas')
-        slice.width = canvas.width
-        slice.height = sh
-        const ctx = slice.getContext('2d')!
-        ctx.fillStyle = '#ffffff'
-        ctx.fillRect(0, 0, slice.width, slice.height)
-        ctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, canvas.width, sh)
-        pdf.addImage(slice.toDataURL('image/jpeg', 0.95), 'JPEG', margin, margin, contentW, (sh * contentW) / canvas.width)
-      }
-      pdf.save(`合同_${order.no}_v${contract.version}.pdf`)
+      // 换页不再从字、表格行、条款中间切开（20261221，见 utils/pdfExport.ts）
+      await exportPaperPdf(paperRef.current, `合同_${order.no}_v${contract.version}.pdf`)
     } catch (e: any) {
       message.error('导出失败：' + (e?.message || ''))
     } finally {
@@ -142,7 +120,7 @@ export default function ContractPrintPage() {
         </div>
 
         {clauses.map((c, i) => (
-          <div className="ct-clause" key={i}>
+          <div className="ct-clause" key={i} data-pdf-keep>
             {showCn && (c.title_cn || c.body_cn) && (
               <div className="ct-block">
                 {c.title_cn && <div className="ct-ctitle">{c.title_cn}</div>}
@@ -195,17 +173,17 @@ export default function ContractPrintPage() {
                 })}
                 {tax > 0 && (
                   <>
-                    <tr className="sum">
+                    <tr className="sum" data-pdf-group="totals">
                       <td colSpan={5} className="r">{showCn ? '小计（不含 PPN）' : 'Subtotal (belum termasuk PPN)'}</td>
                       <td className="r">{fmt(net)}</td>
                     </tr>
-                    <tr className="sum">
+                    <tr className="sum" data-pdf-group="totals">
                       <td colSpan={5} className="r">PPN {(taxRate * 100).toFixed(0)}%</td>
                       <td className="r">{fmt(tax)}</td>
                     </tr>
                   </>
                 )}
-                <tr className="grand">
+                <tr className="grand" data-pdf-group="totals">
                   <td colSpan={5} className="r">{showCn ? '合同总金额' : 'Total Nilai Kontrak'}</td>
                   <td className="r">{sym} {fmt(grand)}</td>
                 </tr>
@@ -214,7 +192,7 @@ export default function ContractPrintPage() {
           </div>
         )}
 
-        <div className="ct-sign">
+        <div className="ct-sign" data-pdf-keep>
           {[
             { role: showCn ? '甲方（卖方）' : 'Pihak Pertama (Penjual)', sub: showCn && showId ? 'Pihak Pertama (Penjual)' : '', name: seller },
             { role: showCn ? '乙方（买方）' : 'Pihak Kedua (Pembeli)', sub: showCn && showId ? 'Pihak Kedua (Pembeli)' : '', name: buyer },
@@ -271,7 +249,8 @@ const styles = `
   .no-print { display: none !important; }
   .ct-page { background: #fff; padding: 0; }
   .ct-paper { box-shadow: none; width: auto; padding: 0; }
-  .ct-clause, .ct-sign-col, .ct-table tr { break-inside: avoid; }
+  .ct-clause, .ct-sign-col, .ct-table tr, [data-pdf-keep] { break-inside: avoid; }
+  .ct-table thead { display: table-header-group; }
   @page { size: A4; margin: 14mm; }
 }
 `

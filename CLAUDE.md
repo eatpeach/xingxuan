@@ -558,6 +558,11 @@ git push
   中文大写金额仅 中文+CNY 显示；发票底部双语条款不随切换（存对儿数据）
 - **改版式的正确姿势**：把 printStyles/styles 模板串抽成 css + 静态 mock html，
   headless Chrome 截图看效果再回写（scratchpad 里迭代，别盲改）
+- **导出 PDF 的换页（20261221）**：报价单 / 发票 / 合同三页共用 `utils/pdfExport.ts` 的 `exportPaperPdf()`，换页点由 `utils/pdfPages.ts`
+  算：不切进任何一行字、表格任何一行、`data-pdf-keep` 标的整块（合计、付款信息、条款、页脚、合同每一条、签字栏）、
+  同名 `data-pdf-group` 的几块（表格里的小计 / 税 / 合计行）；续页补印表头；最多为此留半页空白。
+  **以前是按 A4 高度死切，金额会被拦腰切成两半**。给这几张单加新块时，想一下要不要标 `data-pdf-keep`；
+  别再在页面里自己写按高度切片的代码。送货单是自己量高度分页的，不走这个。测试 `frontend/tests/pdfPages.test.ts`。
 
 ### E. 对外货架 / Banner
 

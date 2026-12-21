@@ -6,12 +6,9 @@ import { DownloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import ItemTranslateModal from './inquiry/ItemTranslate'
 import { checkInvoiceDoc } from '../utils/docCheck'
+import { exportPaperPdf } from '../utils/pdfExport'
 import { docTermPlaceDefault, PLACE_DELIVER, PLACE_PICKUP } from '../utils/docTerms'
 import { getPrintLang, PRINT_LANGS, pt, setPrintLang, itemName, itemSpec, itemBrand, itemModel, unitText, untranslatedCount, type PrintLang } from './printI18n'
-// @ts-ignore
-import html2canvas from 'html2canvas'
-// @ts-ignore
-import jsPDF from 'jspdf'
 
 /**
  * 发票（Invoice）打印 / 下载页 — 极简双语样式
@@ -282,51 +279,8 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
     if (!paperRef.current) return
     setExporting(true)
     try {
-      const el = paperRef.current
-      const canvas = await html2canvas(el, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-      })
-      const imgData = canvas.toDataURL('image/jpeg', 0.95)
-
-      const pdf = new jsPDF('p', 'mm', 'a4')
-      const pageW = pdf.internal.pageSize.getWidth()
-      const pageH = pdf.internal.pageSize.getHeight()
-      const margin = 8 // mm 留白
-      const contentW = pageW - margin * 2
-      const contentH = pageH - margin * 2
-
-      // 按内容区宽度等比缩放
-      const imgW = contentW
-      const imgH = (canvas.height * imgW) / canvas.width
-
-      if (imgH <= contentH) {
-        // 单页
-        pdf.addImage(imgData, 'JPEG', margin, margin, imgW, imgH)
-      } else {
-        // 超长 → 按页切片
-        const pageImgHCanvas = (canvas.width * contentH) / contentW // 每页对应原图高度
-        const totalPages = Math.ceil(canvas.height / pageImgHCanvas)
-        for (let i = 0; i < totalPages; i++) {
-          if (i > 0) pdf.addPage()
-          const sy = i * pageImgHCanvas
-          const sh = Math.min(pageImgHCanvas, canvas.height - sy)
-          // 截当前页
-          const slice = document.createElement('canvas')
-          slice.width = canvas.width
-          slice.height = sh
-          const ctx = slice.getContext('2d')!
-          ctx.fillStyle = '#ffffff'
-          ctx.fillRect(0, 0, slice.width, slice.height)
-          ctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, canvas.width, sh)
-          const sliceData = slice.toDataURL('image/jpeg', 0.95)
-          const sliceH = (sh * imgW) / canvas.width
-          pdf.addImage(sliceData, 'JPEG', margin, margin, imgW, sliceH)
-        }
-      }
-      pdf.save(`${data.invoice_no}.pdf`)
+      // 换页不再从字、表格行、合计中间切开（20261221，见 utils/pdfExport.ts）
+      await exportPaperPdf(paperRef.current, `${data.invoice_no}.pdf`)
     } catch (e: any) {
       message.error('导出失败：' + (e?.message || ''))
     } finally {
@@ -496,7 +450,7 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
         </table>
 
         {/* 合计：右侧窄栏；已付款印章占左边空位（跟着表格走，不用绝对定位免得压到抬头） */}
-        <div className="i-totals-wrap">
+        <div className="i-totals-wrap" data-pdf-keep>
           {isPaid && <div className="stamp-paid">{L('paid')}</div>}
           <div className="i-totals">
             {isPartial ? (
@@ -574,12 +528,12 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
 
         {/* 付款信息块：客户直付工厂时不印我方任何银行账号（也不能回落到系统设置的账号） */}
         {isFactory ? (
-          <div className="i-pay">
+          <div className="i-pay" data-pdf-keep>
             <div className="i-pay-title">{L('paymentInfo')}</div>
             <div>{L('payToFactory')}</div>
           </div>
         ) : (
-        <div className="i-pay">
+        <div className="i-pay" data-pdf-keep>
           <div className="i-pay-title">{L('paymentInfo')}</div>
           <div className="i-pay-kv">
             <span>{L('accountNo')}</span>
@@ -607,7 +561,7 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
         )}
 
         {/* 条款 */}
-        <div className="i-terms">
+        <div className="i-terms" data-pdf-keep>
           {!data.is_service && <div>* {L(freightKey)}</div>}
           {(data.is_service ? serviceTerms : terms).map((t, i) => (
             <div key={i}>* {termText(t)}</div>
@@ -616,7 +570,7 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
         </div>
 
         {/* 页脚 */}
-        <div className="i-foot">
+        <div className="i-foot" data-pdf-keep>
           <img className="i-foot-logo" src={entityLogo} alt="" onError={hideBrokenImg} />
           <span>
             {entityName}
@@ -715,5 +669,7 @@ const styles = `
   .no-print { display: none !important; }
   .doc-paper { box-shadow: none; width: 100%; padding: 20px; }
   .i-table tr, .i-table thead { page-break-inside: avoid; }
+  .i-table thead { display: table-header-group; }
+  [data-pdf-keep] { break-inside: avoid; page-break-inside: avoid; }
 }
 `
