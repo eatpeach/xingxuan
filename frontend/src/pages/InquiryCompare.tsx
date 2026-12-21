@@ -728,7 +728,8 @@ export default function InquiryComparePage({
             </span>
             {freight.mode === 'in_price' && freight.amount > 0 && (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                （货品 {sym} {freightCalc.goods_total.toLocaleString()} + 运费 {sym} {freightCalc.freight.toLocaleString()}，按金额占比分摊进单价）
+                （货品 {sym} {freightCalc.goods_total.toLocaleString()} + 运费 {sym} {freightCalc.freight.toLocaleString()}
+                {freightCalc.rounding > 0 ? ` + 单价凑整 ${sym} ${freightCalc.rounding.toLocaleString()}` : ''}，按金额占比分摊进单价，单价凑到整百）
               </Typography.Text>
             )}
           </span>

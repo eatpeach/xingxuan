@@ -1,6 +1,6 @@
 <?php
 /**
- * 运费方式 + 按金额权重分摊（20261112；20261216 改成「每行 单价 × 数量 = 小计」）
+ * 运费方式 + 按金额权重分摊（20261112；20261216 改成「每行 单价 × 数量 = 小计」；20261221 含运费单价凑整百）
  *
  * 三种运费方式：
  *   collect  到付     —— 客户收货时自付，不计入订单金额，单据上注明「运费：到付」
@@ -19,8 +19,18 @@
  *     （找步数最少的调法；同数量的几行按金额占比分）。这样每一行 单价 × 数量 = 小计，
  *     总价仍然完全等于 货品总额 + 运费。只有实在凑不平时（数量带小数、数量的最大公约数除不尽差额、
  *     或者会把某行调到低于原单价）才把剩下的尾差照算法 1 放到金额最大那一行，编辑页会标「含尾差」。
+ *   算法 3（20261221 起，现行）：含运费单价凑整。算法 2 的单价是 42,543、12,126 这种零碎数，跟单看着难受，
+ *     按跟单定的规则改成：
+ *       ① 每行先照样按比例算出含运费单价，再四舍五入到「整百」——但档位不超过单价的 1%
+ *          （一万以上整百，一千到一万整十，一千以下 1 盾），也不能让这一行进一档就多出总运费的 5% 以上
+ *          （数量特别大的行退到整十 / 1 盾）；CNY 仍到分；凑完不能低于原单价；
+ *       ② 不少收运费：凑完的合计比「货品 + 运费」少，就挑往下凑的行往上进一档补齐（挑最贴近补齐的那行）；
+ *       ③ 多收得越少越好：再把往上凑的行能退一档的退掉（退了也不能少收）。
+ *     每行 单价 × 数量 = 小计，没有尾差；总价 = 各行小计相加，会比「货品 + 运费」多一点点（凑整多收的部分，结果里的 rounding），
+ *     单据上只写「单价已含运费」，不单列运费数，所以客户看不出差别。凑整多收的钱算在这单的运费里（alloc 合计 = 总价 − 货品）。
  *
  * 🔴 报价单用的是哪一版存在 customer_quotes.freight_algo 上（老数据默认 1，重算一次就升到现行版）。
+ *    所以算法 3 上线以后，已经开好的单子（存的是 1 或 2）一个数都不会变；只有新生成、或重新保存运费 / 明细的单子按算法 3 算。
  *    对账 / 出门前检查必须按单子自己的版本重算，不能拿新算法去核老单子——否则老单子会被误报金额不对、开不了票。
  *
  * 顺序：先分摊运费，再算 PPN（打印页按 total 算税）；运费不参与加点（加点只作用在原单价上）。
@@ -32,7 +42,8 @@
 const FREIGHT_MODES = ['collect', 'in_price', 'absorb'];
 const FREIGHT_ALGO_TAIL = 1;      // 尾差加到金额最大那行的小计（老单子）
 const FREIGHT_ALGO_NUDGE = 2;     // 微调个别行单价凑平，每行 单价 × 数量 = 小计
-const FREIGHT_ALGO_CURRENT = FREIGHT_ALGO_NUDGE;
+const FREIGHT_ALGO_ROUND = 3;     // 含运费单价凑整百（不少收运费），每行 单价 × 数量 = 小计
+const FREIGHT_ALGO_CURRENT = FREIGHT_ALGO_ROUND;
 /** 凑平时搜索的工作量上限（状态数 × 走法数），超过就不搜、留尾差。前后端必须是同一个数 */
 const FREIGHT_NUDGE_BUDGET = 600000;
 
@@ -54,7 +65,124 @@ function _freightRound(float $v, float $unit): float
 
 function freightAlgo($v): int
 {
-    return (int) $v === FREIGHT_ALGO_NUDGE ? FREIGHT_ALGO_NUDGE : FREIGHT_ALGO_TAIL;
+    $v = (int) $v;
+    return in_array($v, [FREIGHT_ALGO_NUDGE, FREIGHT_ALGO_ROUND], true) ? $v : FREIGHT_ALGO_TAIL;
+}
+
+/**
+ * 算法 3：含运费单价凑整的档位。IDR 整百，但有两个上限，超了就退到整十、再退到 1 盾：
+ *   ① 不超过单价的 1%（一万以下整十，一千以下 1 盾）——便宜的小件不能被凑得离谱；
+ *   ② 这一行进一档多出来的钱（档位 × 数量）不超过总运费的 5%——数量特别大的行，凑整百一档就是几十上百万，
+ *      会让客户多付一大截，这种行只凑到整十或 1 盾。
+ * CNY 到分。
+ */
+function _freightRoundStep(float $exact, float $unit, float $qty, float $F): float
+{
+    if ($unit < 1) return $unit;
+    $step = 100.0;
+    while ($step > 1 && ($step * 100 > $exact + 1e-9 || $step * $qty > $F * 0.05 + 1e-9)) $step /= 10;
+    return $step;
+}
+
+/** 算法 3 的主体（见文件头）。调用方已保证 $F > 0 且 $G > 0 */
+function _freightAllocateRound(array $lines, array $goods, float $G, float $F, float $unit): array
+{
+    $target = round($G + $F, 2);
+    $qty = [];
+    $price = [];
+    $exact = [];
+    $step = [];
+    $u = [];
+    $subs = [];
+    foreach ($lines as $i => $l) {
+        $qty[$i] = (float) ($l['qty'] ?? 0);
+        $price[$i] = (float) ($l['price'] ?? 0);
+        if ($qty[$i] > 0) {
+            $share = $goods[$i] / $G;
+            $alloc = $F * $share;
+            $exact[$i] = $price[$i] + $alloc / $qty[$i];
+            $step[$i] = _freightRoundStep($exact[$i], $unit, $qty[$i], $F);
+            $r = _freightRound($exact[$i], $step[$i]);
+            if ($r < $price[$i] - 1e-9) $r = round($r + $step[$i], 2);   // 凑完不能低于原单价
+            $u[$i] = $r;
+        } else {
+            $exact[$i] = $price[$i];
+            $step[$i] = 0.0;
+            $u[$i] = $price[$i];
+        }
+        $subs[$i] = _freightRound($u[$i] * $qty[$i], $unit);
+    }
+    $sum = function () use (&$subs): float {
+        $s = 0.0;
+        foreach ($subs as $v) $s += $v;
+        return round($s, 2);
+    };
+
+    // ② 少收了：挑往下凑的行进一档；能一档补齐的挑最贴近的，补不齐的先挑一档最多的。都往上凑过了才轮到其他行
+    for ($guard = 0; $guard < 10000; $guard++) {
+        $deficit = round($target - $sum(), 2);
+        if ($deficit <= 0) break;
+        $anyDown = false;
+        foreach ($subs as $i => $_) {
+            if ($step[$i] > 0 && $u[$i] < $exact[$i] - 1e-9) $anyDown = true;
+        }
+        $pick = null;
+        $pickCost = 0.0;
+        $pickCovers = false;
+        foreach ($subs as $i => $_) {
+            if ($step[$i] <= 0) continue;
+            if ($anyDown && !($u[$i] < $exact[$i] - 1e-9)) continue;
+            $cost = round(_freightRound(($u[$i] + $step[$i]) * $qty[$i], $unit) - $subs[$i], 2);
+            if ($cost <= 0) continue;
+            $covers = $cost >= $deficit - 1e-9;
+            if ($pick === null || ($covers && !$pickCovers) || ($covers && $pickCovers && $cost < $pickCost - 1e-9)
+                || (!$covers && !$pickCovers && $cost > $pickCost + 1e-9)) {
+                $pick = $i;
+                $pickCost = $cost;
+                $pickCovers = $covers;
+            }
+        }
+        if ($pick === null) break;
+        $u[$pick] = round($u[$pick] + $step[$pick], 2);
+        $subs[$pick] = _freightRound($u[$pick] * $qty[$pick], $unit);
+    }
+
+    // ③ 多收了：往上凑的行里，能退一档又不会少收的，挑退得最多的先退
+    for ($guard = 0; $guard < 10000; $guard++) {
+        $over = round($sum() - $target, 2);
+        if ($over <= 0) break;
+        $pick = null;
+        $pickCost = 0.0;
+        foreach ($subs as $i => $_) {
+            if ($step[$i] <= 0 || !($u[$i] > $exact[$i] + 1e-9)) continue;
+            $nu = round($u[$i] - $step[$i], 2);
+            if ($nu < $price[$i] - 1e-9) continue;
+            $cost = round($subs[$i] - _freightRound($nu * $qty[$i], $unit), 2);
+            if ($cost <= 0 || $cost > $over + 1e-9) continue;
+            if ($pick === null || $cost > $pickCost + 1e-9) {
+                $pick = $i;
+                $pickCost = $cost;
+            }
+        }
+        if ($pick === null) break;
+        $u[$pick] = round($u[$pick] - $step[$pick], 2);
+        $subs[$pick] = _freightRound($u[$pick] * $qty[$pick], $unit);
+    }
+
+    $out = [];
+    foreach ($lines as $i => $l) {
+        $out[$i] = [
+            'goods' => $goods[$i],
+            'share' => $goods[$i] / $G,
+            'alloc' => round($subs[$i] - $goods[$i], 2),
+            'price_with_freight' => $u[$i],
+            'subtotal' => $subs[$i],
+            'tail' => 0.0,
+        ];
+    }
+    $total = $sum();
+    return ['lines' => $out, 'goods_total' => $G, 'freight' => $F, 'total' => $total, 'tail_index' => null,
+        'unallocated' => false, 'rounding' => round($total - $target, 2)];
 }
 
 function _freightGcd(int $a, int $b): int
@@ -197,8 +325,9 @@ function _freightNudge(array &$out, array $lines, array $goods, float $diff, flo
 /**
  * @param array $lines  [['qty' => float, 'price' => float], ...]（price = 原单价）
  * @param int   $algo   分摊算法版本（见文件头）。新算 / 预览用现行版；核对已有单子必须传单子自己的 freight_algo
- * @return array ['lines' => [[goods, share, alloc, price_with_freight, subtotal, tail]], 'goods_total', 'freight', 'total', 'tail_index']
- *               alloc：算法 1 是按占比算出来的理论值；算法 2 是这一行实际带的运费（小计 − 货品金额），各行相加正好等于总运费
+ * @return array ['lines' => [[goods, share, alloc, price_with_freight, subtotal, tail]], 'goods_total', 'freight', 'total', 'tail_index', 'rounding']
+ *               alloc：算法 1 是按占比算出来的理论值；算法 2 / 3 是这一行实际带的运费（小计 − 货品金额）
+ *               rounding：总价比「货品 + 运费」多出来的（只有算法 3 会有，凑整多收的部分；算法 1 / 2 恒为 0）
  */
 function freightAllocate(array $lines, float $freight, string $currency = 'IDR', int $algo = FREIGHT_ALGO_CURRENT): array
 {
@@ -228,8 +357,9 @@ function freightAllocate(array $lines, float $freight, string $currency = 'IDR',
             ];
         }
         return ['lines' => $out, 'goods_total' => $G, 'freight' => $G > 0 ? 0.0 : $freight, 'total' => $G, 'tail_index' => null,
-            'unallocated' => $G <= 0 && $freight > 0];
+            'unallocated' => $G <= 0 && $freight > 0, 'rounding' => 0.0];
     }
+    if ($algo >= FREIGHT_ALGO_ROUND) return _freightAllocateRound($lines, $goods, $G, $freight, $unit);
 
     $sum = 0.0;
     $maxIdx = null;
@@ -268,7 +398,7 @@ function freightAllocate(array $lines, float $freight, string $currency = 'IDR',
         foreach ($out as $i => $o) $out[$i]['alloc'] = round($o['subtotal'] - $goods[$i], 2);
     }
     return ['lines' => $out, 'goods_total' => $G, 'freight' => $freight, 'total' => $target,
-        'tail_index' => abs($diff) > 0.0001 ? $maxIdx : null, 'unallocated' => false];
+        'tail_index' => abs($diff) > 0.0001 ? $maxIdx : null, 'unallocated' => false, 'rounding' => 0.0];
 }
 
 /**

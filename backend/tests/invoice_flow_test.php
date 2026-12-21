@@ -112,16 +112,19 @@ $ok('对账 0 异常', count($audit()) === 0, json_encode($audit(), JSON_UNESCAP
 echo "7. 改运费：加进单价 1,000,000\n";
 $r = $call('handle_updateQuoteFreight', ['quote_id' => 1, 'freight_mode' => 'in_price', 'freight_amount' => 1000000, 'reason' => '加运费']);
 $ok('改运费成功', !empty($r['success']), $r['message'] ?? '');
-$ok('报价总额 = 10,490,000', abs((float) $q()['total'] - 10490000) < 1, (string) $q()['total']);
-$ok('订单金额同步', abs((float) $order()['total_amount'] - 10490000) < 1);
+// 20261221 起按算法 3：含运费单价凑整百，不少收运费，这单凑整多收 3,000
+$ok('报价总额 = 9,490,000 + 运费 1,000,000 + 凑整 3,000 = 10,493,000', abs((float) $q()['total'] - 10493000) < 1, (string) $q()['total']);
+$ok('订单金额同步', abs((float) $order()['total_amount'] - 10493000) < 1);
 $sum = (float) $pdo->query("SELECT SUM(line_total) FROM customer_quote_items WHERE quote_id = 1")->fetchColumn();
-$ok('各行含运费小计合计 = 总额', abs($sum - 10490000) < 1, (string) $sum);
-$ok('重算后记下分摊算法版本 2', (int) $q()['freight_algo'] === 2, (string) $q()['freight_algo']);
+$ok('各行含运费小计合计 = 总额', abs($sum - 10493000) < 1, (string) $sum);
+$ok('重算后记下分摊算法版本 3', (int) $q()['freight_algo'] === 3, (string) $q()['freight_algo']);
+$odd = (int) $pdo->query("SELECT COUNT(*) FROM customer_quote_items WHERE quote_id = 1 AND price_with_freight >= 10000 AND CAST(price_with_freight AS INTEGER) % 100 <> 0")->fetchColumn();
+$ok('一万以上的含运费单价都凑到了整百', $odd === 0, (string) $odd);
 $brokenRows = fn (int $qid) => (int) $pdo->query("SELECT COUNT(*) FROM customer_quote_items WHERE quote_id = {$qid} AND ABS(price_with_freight * qty - line_total) > 0.001")->fetchColumn();
 $ok('每一行 含运费单价 × 数量 = 小计', $brokenRows(1) === 0);
 $ok('旧发票作废、开票金额清空', $q()['invoice_no'] === '' && $q()['invoice_amount'] === null);
 $r = $call('handle_issueInvoice', ['id' => 1, 'payment_channel' => 'company']);
-$ok('重开金额 = 10,490,000', abs((float) $q()['invoice_amount'] - 10490000) < 1, (string) $q()['invoice_amount']);
+$ok('重开金额 = 10,493,000', abs((float) $q()['invoice_amount'] - 10493000) < 1, (string) $q()['invoice_amount']);
 $ok('对账 0 异常', count($audit()) === 0, json_encode($audit(), JSON_UNESCAPED_UNICODE));
 
 echo "8. 锁定后销售只能追加物料\n";
@@ -133,10 +136,10 @@ $ok('进入待审批', $q()['status'] === 'to_review');
 $ok('追加后发票作废、开票金额清空', $q()['invoice_no'] === '' && $q()['invoice_amount'] === null);
 $r = $call('handle_reviewQuoteAppend', ['quote_id' => 1, 'decision' => 'approve']);
 $ok('管理员审批通过', !empty($r['success']), $r['message'] ?? '');
-$ok('总额 = 10,490,000 + 250,000 = 10,740,000', abs((float) $q()['total'] - 10740000) < 1, (string) $q()['total']);
-$ok('订单金额同步', abs((float) $order()['total_amount'] - 10740000) < 1);
+$ok('追加 250,000 后重算：9,740,000 + 运费 1,000,000 + 凑整 500 = 10,740,500', abs((float) $q()['total'] - 10740500) < 1, (string) $q()['total']);
+$ok('订单金额同步', abs((float) $order()['total_amount'] - 10740500) < 1);
 $r = $call('handle_issueInvoice', ['id' => 1, 'payment_channel' => 'company']);
-$ok('重开金额 = 10,740,000', abs((float) $q()['invoice_amount'] - 10740000) < 1, (string) $q()['invoice_amount']);
+$ok('重开金额 = 10,740,500', abs((float) $q()['invoice_amount'] - 10740500) < 1, (string) $q()['invoice_amount']);
 $ok('最终对账 0 异常', count($audit()) === 0, json_encode($audit(), JSON_UNESCAPED_UNICODE));
 
 echo "9. 金额对不上时禁止开票\n";
@@ -165,13 +168,13 @@ $pdo->exec("UPDATE customer_quotes SET freight_algo = 2 WHERE id = 2");
 $ok('反证：同一张老单子要是按算法 2 核对，就会被误报「小计不一致」', in_array('line_total', array_column(moneyAudit($pdo, 2), 'code'), true));
 $pdo->exec("UPDATE customer_quotes SET freight_algo = 1 WHERE id = 2");
 quoteApplyFreight($pdo, 2);     // 改运费 / 改明细保存时都会走到这里
-$ok('重算后升到算法 2', (int) $q2()['freight_algo'] === 2);
+$ok('重算后升到现行的算法 3', (int) $q2()['freight_algo'] === 3);
 $ok('重算后每一行 含运费单价 × 数量 = 小计', $brokenRows(2) === 0);
-$ok('重算后总额不变 = 10,470,000', abs((float) $q2()['total'] - 10470000) < 0.001, (string) $q2()['total']);
+$ok('重算后总额 = 10,470,000 + 凑整 9,300 = 10,479,300（不少收）', abs((float) $q2()['total'] - 10479300) < 0.001, (string) $q2()['total']);
 $sum2 = (float) $pdo->query("SELECT SUM(line_total) FROM customer_quote_items WHERE quote_id = 2")->fetchColumn();
-$ok('重算后各行小计合计 = 总额', abs($sum2 - 10470000) < 0.001, (string) $sum2);
+$ok('重算后各行小计合计 = 总额', abs($sum2 - 10479300) < 0.001, (string) $sum2);
 $fr2 = (float) $pdo->query("SELECT SUM(freight_alloc) FROM customer_quote_items WHERE quote_id = 2")->fetchColumn();
-$ok('重算后各行运费合计正好 = 1,300,000', abs($fr2 - 1300000) < 0.001, (string) $fr2);
+$ok('重算后各行运费合计 = 1,300,000 + 凑整 9,300', abs($fr2 - 1309300) < 0.001, (string) $fr2);
 $ok('重算后对账 0 异常', count(moneyAudit($pdo, 2)) === 0, json_encode(moneyAudit($pdo, 2), JSON_UNESCAPED_UNICODE));
 
 echo "10. 服务费板块：单独开票，不进建材的任何统计\n";

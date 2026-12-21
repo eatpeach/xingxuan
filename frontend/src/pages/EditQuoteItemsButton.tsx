@@ -374,6 +374,7 @@ export default function EditQuoteItemsButton({
                     {inPrice && (
                       <span className="muted" style={{ fontSize: 12 }}>
                         货品 {fmt2(alloc.goods_total)} + 运费 {fmt2(alloc.freight)}
+                        {alloc.rounding > 0 && <span title="单价凑到整百（便宜小件凑到整十 / 1 盾），不少收运费，凑整多出来的这点钱算在这单运费里"> + 单价凑整 {fmt2(alloc.rounding)}</span>}
                       </span>
                     )}
                     <span

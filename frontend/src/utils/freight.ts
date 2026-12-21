@@ -6,8 +6,10 @@
  * 每行小计     = 含运费单价 × 数量（取整）
  * 取整后的尾差：
  *   算法 1（老单子）：加到行金额最大那一行的小计上，那一行 单价 × 数量 ≠ 小计
- *   算法 2（20261216 起，现行）：微调个别行的单价凑平，每行 单价 × 数量 = 小计；实在凑不平才留尾差
- * 两版总价都 = 货品总额 + 运费。单子用哪一版存在 customer_quotes.freight_algo，核对已有单子必须按它自己的版本算。
+ *   算法 2（20261216）：微调个别行的单价凑平，每行 单价 × 数量 = 小计；实在凑不平才留尾差
+ *   算法 3（20261221 起，现行）：含运费单价凑整百（不超过单价的 1%），不少收运费，多收得越少越好；
+ *     每行 单价 × 数量 = 小计，总价 = 各行小计相加，比「货品 + 运费」多一点（rounding）。规则详见后端文件头。
+ * 算法 1 / 2 总价 = 货品总额 + 运费。单子用哪一版存在 customer_quotes.freight_algo，核对已有单子必须按它自己的版本算。
  * 后端是权威结果，这里只为编辑页实时预览 + 出门前检查。
  */
 
@@ -21,7 +23,7 @@ export const FREIGHT_MODE_OPTIONS: { value: FreightMode; label: string }[] = [
 
 export const FREIGHT_MODE_HINT: Record<FreightMode, string> = {
   collect: '客户收货时自付，不计入订单金额，报价单 / 发票上注明「运费：到付」',
-  in_price: '总运费按金额占比分摊进各行单价，客户看到的是含运费单价',
+  in_price: '总运费按金额占比分摊进各行单价，单价凑到整百（不少收运费），客户看到的是含运费单价',
   absorb: '不加到客户单价，运费记入这单的成本（影响毛利），单据上写「运费：免运费」',
 }
 
@@ -53,17 +55,21 @@ export interface FreightResult {
   total: number
   tail_index: number | null
   unallocated: boolean
+  /** 总价比「货品 + 运费」多出来的（只有算法 3 会有：单价凑整多收的部分） */
+  rounding: number
 }
 
 export const FREIGHT_ALGO_TAIL = 1
 export const FREIGHT_ALGO_NUDGE = 2
-export const FREIGHT_ALGO_CURRENT = FREIGHT_ALGO_NUDGE
+export const FREIGHT_ALGO_ROUND = 3
+export const FREIGHT_ALGO_CURRENT = FREIGHT_ALGO_ROUND
 /** 凑平时搜索的工作量上限，必须和后端 FREIGHT_NUDGE_BUDGET 是同一个数 */
 const FREIGHT_NUDGE_BUDGET = 600000
 
 /** 报价单上存的算法版本；没存（老数据）按 1 */
 export function freightAlgo(v: unknown): number {
-  return Number(v) === FREIGHT_ALGO_NUDGE ? FREIGHT_ALGO_NUDGE : FREIGHT_ALGO_TAIL
+  const n = Number(v)
+  return n === FREIGHT_ALGO_NUDGE || n === FREIGHT_ALGO_ROUND ? n : FREIGHT_ALGO_TAIL
 }
 
 /**
@@ -263,8 +269,10 @@ export function freightAllocate(
       total: G,
       tail_index: null,
       unallocated: G <= 0 && F > 0,
+      rounding: 0,
     }
   }
+  if (algo >= FREIGHT_ALGO_ROUND) return allocateRound(lines, goods, G, F, unit)
 
   let sum = 0
   let maxIdx: number | null = null
@@ -300,5 +308,117 @@ export function freightAllocate(
     total: target,
     tail_index: Math.abs(diff) > 0.0001 ? maxIdx : null,
     unallocated: false,
+    rounding: 0,
+  }
+}
+
+/**
+ * 算法 3：含运费单价凑整的档位（和后端 _freightRoundStep 一样）。IDR 整百，超了上限就退到整十、再退到 1 盾：
+ *   ① 不超过单价的 1%；② 这一行进一档多出来的钱（档位 × 数量）不超过总运费的 5%。CNY 到分。
+ */
+export function freightRoundStep(exact: number, unit: number, qty: number, F: number): number {
+  if (unit < 1) return unit
+  let step = 100
+  while (step > 1 && (step * 100 > exact + 1e-9 || step * qty > F * 0.05 + 1e-9)) step /= 10
+  return step
+}
+
+/** 算法 3 的主体，和后端 _freightAllocateRound 一步一步对应（见后端文件头）。调用方已保证 F > 0 且 G > 0 */
+function allocateRound(lines: FreightLineIn[], goods: number[], G: number, F: number, unit: number): FreightResult {
+  const target = r2(G + F)
+  const qty = lines.map((l) => Number(l.qty) || 0)
+  const price = lines.map((l) => Number(l.price) || 0)
+  const exact: number[] = []
+  const step: number[] = []
+  const u: number[] = []
+  const subs: number[] = []
+  lines.forEach((_, i) => {
+    if (qty[i] > 0) {
+      const share = goods[i] / G
+      const alloc = F * share
+      exact[i] = price[i] + alloc / qty[i]
+      step[i] = freightRoundStep(exact[i], unit, qty[i], F)
+      let r = roundTo(exact[i], step[i])
+      if (r < price[i] - 1e-9) r = r2(r + step[i]) // 凑完不能低于原单价
+      u[i] = r
+    } else {
+      exact[i] = price[i]
+      step[i] = 0
+      u[i] = price[i]
+    }
+    subs[i] = roundTo(u[i] * qty[i], unit)
+  })
+  const sum = () => r2(subs.reduce((s, v) => s + v, 0))
+
+  // ② 少收了：挑往下凑的行进一档；能一档补齐的挑最贴近的，补不齐的先挑一档最多的
+  for (let guard = 0; guard < 10000; guard++) {
+    const deficit = r2(target - sum())
+    if (deficit <= 0) break
+    const anyDown = subs.some((_, i) => step[i] > 0 && u[i] < exact[i] - 1e-9)
+    let pick: number | null = null
+    let pickCost = 0
+    let pickCovers = false
+    subs.forEach((_, i) => {
+      if (step[i] <= 0) return
+      if (anyDown && !(u[i] < exact[i] - 1e-9)) return
+      const cost = r2(roundTo((u[i] + step[i]) * qty[i], unit) - subs[i])
+      if (cost <= 0) return
+      const covers = cost >= deficit - 1e-9
+      if (
+        pick === null ||
+        (covers && !pickCovers) ||
+        (covers && pickCovers && cost < pickCost - 1e-9) ||
+        (!covers && !pickCovers && cost > pickCost + 1e-9)
+      ) {
+        pick = i
+        pickCost = cost
+        pickCovers = covers
+      }
+    })
+    if (pick === null) break
+    const k: number = pick
+    u[k] = r2(u[k] + step[k])
+    subs[k] = roundTo(u[k] * qty[k], unit)
+  }
+
+  // ③ 多收了：往上凑的行里，能退一档又不会少收的，挑退得最多的先退
+  for (let guard = 0; guard < 10000; guard++) {
+    const over = r2(sum() - target)
+    if (over <= 0) break
+    let pick: number | null = null
+    let pickCost = 0
+    subs.forEach((_, i) => {
+      if (step[i] <= 0 || !(u[i] > exact[i] + 1e-9)) return
+      const nu = r2(u[i] - step[i])
+      if (nu < price[i] - 1e-9) return
+      const cost = r2(subs[i] - roundTo(nu * qty[i], unit))
+      if (cost <= 0 || cost > over + 1e-9) return
+      if (pick === null || cost > pickCost + 1e-9) {
+        pick = i
+        pickCost = cost
+      }
+    })
+    if (pick === null) break
+    const k: number = pick
+    u[k] = r2(u[k] - step[k])
+    subs[k] = roundTo(u[k] * qty[k], unit)
+  }
+
+  const total = sum()
+  return {
+    lines: lines.map((_, i) => ({
+      goods: goods[i],
+      share: goods[i] / G,
+      alloc: r2(subs[i] - goods[i]),
+      price_with_freight: u[i],
+      subtotal: subs[i],
+      tail: 0,
+    })),
+    goods_total: G,
+    freight: F,
+    total,
+    tail_index: null,
+    unallocated: false,
+    rounding: r2(total - target),
   }
 }

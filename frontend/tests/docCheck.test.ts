@@ -102,3 +102,20 @@ test('新单子（算法 2）：实在凑不平、留了尾差的那行 → 通�
   assert.deepEqual(checkQuoteDoc(q), [])
 })
 
+
+test('算法 3（20261221 起）：单价凑整百、总价比货品 + 运费多一点 → 通过；拿算法 2 去核就对不上', async () => {
+  const { freightAllocate, FREIGHT_ALGO_ROUND } = await import('../src/utils/freight.ts')
+  const rows = [[10, 693000], [20, 83600], [200, 11400], [250, 52000], [4, 40000], [20, 150000], [89, 350000]]
+  const r = freightAllocate(rows.map(([qty, price]) => ({ qty, price })), 3700000, 'IDR', FREIGHT_ALGO_ROUND)
+  const q: any = {
+    currency: 'IDR', total: r.total, freight_mode: 'in_price', freight_amount: 3700000, status: 'sent', freight_algo: 3,
+    items: rows.map(([qty, price], i) => ({ qty, sell_price: price, price_with_freight: r.lines[i].price_with_freight, line_total: r.lines[i].subtotal, freight_tail: 0 })),
+  }
+  assert.deepEqual(checkQuoteDoc(q), [])
+  // 单子存的是算法 3，要是被当成算法 2 去核（比如 freightAlgo 不认识 3），总价就会差 6,800
+  const p = checkQuoteDoc({ ...q, freight_algo: 2 })
+  assert.ok(p.some((x) => x.includes('按明细重新计算总额')), p.join(' | '))
+  // 某行金额被改了（差 100，超过 1 盾的容差）→ 拦截
+  const bad = { ...q, items: q.items.map((it: any, i: number) => (i === 0 ? { ...it, line_total: it.line_total + 100 } : it)) }
+  assert.ok(checkQuoteDoc(bad).length > 0)
+})

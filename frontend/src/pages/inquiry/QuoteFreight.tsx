@@ -148,6 +148,9 @@ export default function QuoteFreightButton({ quote, locked, onDone }: { quote: a
           <Space size={20} wrap style={{ justifyContent: 'flex-end', width: '100%' }}>
             <span className="muted">货品 {money(cur, alloc.goods_total)}</span>
             {inPrice && <span className="muted">+ 运费 {money(cur, alloc.freight)}</span>}
+            {inPrice && alloc.rounding > 0 && (
+              <span className="muted" title="单价凑到整百（便宜小件凑到整十 / 1 盾），不少收运费，凑整多出来的这点钱算在这单运费里">+ 单价凑整 {money(cur, alloc.rounding)}</span>
+            )}
             <span className="muted" title="毛利按原单价算，不含运费；我方承担的运费从毛利里扣">毛利 {money(cur, margin)}</span>
             <span>
               报价总额 <b style={{ fontSize: 16, color: '#1d57e0' }}>{money(cur, alloc.total)}</b>
