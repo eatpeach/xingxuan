@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Input, InputNumber, Modal, Space, Table, Tag, Timeline, Typography, message } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { api } from '../api'
@@ -13,6 +13,10 @@ import { costingLine, costingQuoteType, costingSummary, costingTaxDivisor, fmtCo
  *
  * 老板反馈：客户付款后经常还会加减产品/改数量，以前只能删单重开，
  * 会把发票号、订单、收款记录全断链。这里原地改、留痕、同步订单金额。
+ *
+ * 20261223：只改了成本（客户看得到的产品、数量、单价、运费都没动）→ 只存成本，
+ * 售价、总额、发票都不动，也不用填原因（后端 quoteCostOnlyChanges 同一个判断）。
+ * 改了别的才是完整修改：重算运费、已开的发票作废、成交 / 收款后的单必须填原因。
  */
 export default function EditQuoteItemsButton({
   quote,
@@ -35,6 +39,8 @@ export default function EditQuoteItemsButton({
   // 运费方式 / 总运费（20261112）：改动明细或运费都实时重新分摊
   const [freightMode, setFreightMode] = useState<FreightMode>('collect')
   const [freightAmount, setFreightAmount] = useState(0)
+  // 打开时的样子：用来判断这次是不是只改了成本
+  const [orig, setOrig] = useState<{ rows: any[]; mode: FreightMode; amount: number } | null>(null)
 
   const cur = detail?.currency || quote?.currency || 'IDR'
   const sym = cur === 'CNY' ? '¥' : 'Rp'
@@ -42,7 +48,33 @@ export default function EditQuoteItemsButton({
 
   const isPaid = !!(detail?.paid_at || quote?.paid_at)
   const isWon = (detail?.deal_status || quote?.deal_status) === 'won'
-  const reasonRequired = isPaid || isWon
+  const invoiceNo: string = detail?.invoice_no || ''
+
+  // 只改了成本？逐行比客户看得到的每一项（和后端 quoteCostOnlyChanges 一样）；costChanged = 改了几行成本
+  const { costOnly, costChanged } = useMemo(() => {
+    if (!orig) return { costOnly: false, costChanged: 0 }
+    const valid = rows.filter((r) => String(r.product_name || '').trim())
+    const sameFreight =
+      freightMode === orig.mode && (freightMode === 'collect' || Math.abs((Number(freightAmount) || 0) - (Number(orig.amount) || 0)) < 1e-6)
+    if (!sameFreight || valid.length !== orig.rows.length) return { costOnly: false, costChanged: 0 }
+    const t = (v: any) => String(v ?? '').trim()
+    const n = (a: any, b: any) => Math.abs((Number(a) || 0) - (Number(b) || 0)) < 1e-9
+    let changed = 0
+    for (let i = 0; i < valid.length; i++) {
+      const a = valid[i]
+      const o = orig.rows[i]
+      if (Number(a.inquiry_item_id || 0) !== Number(o.inquiry_item_id || 0)) return { costOnly: false, costChanged: 0 }
+      for (const k of ['product_name', 'spec', 'brand_display', 'model_display', 'lead_time', 'remark']) {
+        if (t(a[k]) !== t(o[k])) return { costOnly: false, costChanged: 0 }
+      }
+      if ((t(a.unit) || '件') !== (t(o.unit) || '件') || Number(a.show_brand ?? 1) !== Number(o.show_brand ?? 1)) return { costOnly: false, costChanged: 0 }
+      if (!n(a.qty, o.qty) || !n(a.sell_price, o.sell_price)) return { costOnly: false, costChanged: 0 }
+      if (!n(a.cost_price, o.cost_price)) changed++
+    }
+    return { costOnly: true, costChanged: changed }
+  }, [rows, orig, freightMode, freightAmount])
+  // 只改成本不用填原因
+  const reasonRequired = (isPaid || isWon) && !costOnly
 
   const oldTotal = Number(detail?.total ?? quote?.total ?? 0)
   // 和后端同一套算法：只有「加进单价」把运费摊进客户价格
@@ -52,7 +84,8 @@ export default function EditQuoteItemsButton({
     cur,
   )
   const inPrice = freightMode === 'in_price' && freightAmount > 0
-  const newTotal = alloc.total
+  // 只改成本时总额原样不动（不重算运费，老单子也不会换成新的分摊规则）
+  const newTotal = costOnly ? oldTotal : alloc.total
   const diff = newTotal - oldTotal
   // 内部核算（20261217）：毛利只算货品（分摊运费前的单价 − 成本），改数量 / 单价 / 成本时实时重算；成本没填的行不当 0 去算
   const qType = costingQuoteType(detail?.markup_strategy)
@@ -72,8 +105,7 @@ export default function EditQuoteItemsButton({
       setDetail(d.data)
       setFreightMode((d.data.freight_mode || 'collect') as FreightMode)
       setFreightAmount(Number(d.data.freight_amount || 0))
-      setRows(
-        (d.data.items || []).map((it: any) => ({
+      const loaded = (d.data.items || []).map((it: any) => ({
           inquiry_item_id: it.inquiry_item_id,
           product_name: it.product_name || '',
           spec: it.spec || '',
@@ -87,8 +119,9 @@ export default function EditQuoteItemsButton({
           show_brand: it.show_brand ?? 1,
           lead_time: it.lead_time || '',
           remark: it.remark || '',
-        })),
-      )
+        }))
+      setRows(loaded)
+      setOrig({ rows: loaded, mode: (d.data.freight_mode || 'collect') as FreightMode, amount: Number(d.data.freight_amount || 0) })
       setRevisions(rev.items || [])
       setReason('')
     } finally {
@@ -123,6 +156,12 @@ export default function EditQuoteItemsButton({
         freight_mode: freightMode,
         freight_amount: freightMode === 'collect' ? 0 : freightAmount,
       })
+      if (r.cost_only) {
+        message.success(r.changed ? `只改了成本：已保存 ${r.changed} 行，售价、总额、发票都没动` : '没有改动', 6)
+        setOpen(false)
+        onSaved()
+        return
+      }
       const d = Number(r.diff || 0)
       // 已开票的单改了明细，后端会把原发票作废 —— 这事必须说死，
       // 不然客户手上还是旧发票，金额对不上照旧打款
@@ -176,18 +215,33 @@ export default function EditQuoteItemsButton({
           '加载中...'
         ) : (
           <Space direction="vertical" size={14} style={{ width: '100%' }}>
-            {reasonRequired && (
+            {costOnly ? (
               <Alert
-                type="warning"
+                type="success"
                 showIcon
-                message={isPaid ? '这张报价单已经收过款' : '这张报价单已成交并生成订单'}
+                message={costChanged ? `只改了成本（${costChanged} 行）` : '只改成本的话，在下面「成本价」一列里填'}
                 description={
                   <span style={{ fontSize: 12 }}>
-                    改动会同步更新订单金额和应收款，<strong>但不会动发票号、收款记录和已收金额</strong>。
-                    每次修改都会完整留痕（改前改后明细都存档）。
+                    产品、数量、单价、运费都没动，保存后<strong>售价、总额{invoiceNo ? `、发票 ${invoiceNo} ` : '、发票'}都不变</strong>，也不用填修改原因。
+                    {'改了别的（数量、单价、产品、运费）就是正式修改单子'}
+                    {invoiceNo ? '，已开的发票会作废要重开' : ''}。
                   </span>
                 }
               />
+            ) : (
+              (reasonRequired || invoiceNo) && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={invoiceNo ? `改了客户看得到的内容，保存后发票 ${invoiceNo} 会作废，要重新开` : isPaid ? '这张报价单已经收过款' : '这张报价单已成交并生成订单'}
+                  description={
+                    <span style={{ fontSize: 12 }}>
+                      改动会同步更新订单金额和应收款，<strong>不会动收款记录和已收金额</strong>。每次修改都会完整留痕（改前改后明细都存档）。
+                      只想补成本的话，把其他改动撤回，只改「成本价」一列，发票就不会作废。
+                    </span>
+                  }
+                />
+              )
             )}
 
             <div>
@@ -401,7 +455,7 @@ export default function EditQuoteItemsButton({
               )}
             />
 
-            <div>
+            <div style={costOnly ? { display: 'none' } : undefined}>
               <Typography.Text type="secondary">
                 修改原因{reasonRequired ? ' *' : '（可选）'}
               </Typography.Text>

@@ -55,25 +55,33 @@ function handle_saveQuoteCosts(PDO $pdo, array $input, array $user): void
         $changes[$iid] = $cost;
     }
 
-    if ($changes) {
-        $before = quoteCosting($pdo, $qid)['summary'];
-        $pdo->beginTransaction();
-        try {
-            // markup_amount 是「售价 − 成本」的冗余列，和「修改报价单」保持同一个写法
-            $up = $pdo->prepare("UPDATE customer_quote_items SET cost_price = ?, markup_amount = sell_price - ? WHERE id = ? AND quote_id = ?");
-            foreach ($changes as $iid => $cost) $up->execute([$cost, $cost, $iid, $qid]);
-            $pdo->commit();
-        } catch (Throwable $e) {
-            $pdo->rollBack();
-            jsonError('保存失败：' . $e->getMessage(), 500);
-        }
-        $after = quoteCosting($pdo, $qid)['summary'];
-        $txt = fn (array $s) => $s['complete'] ? number_format((float) $s['cost_total']) : ('未填全（差 ' . $s['missing_cost_lines'] . ' 行）');
-        opLog($pdo, 'customer_quote', $qid, 'update_costs',
-            sprintf('改了 %d 行成本单价；成本合计 %s → %s', count($changes), $txt($before), $txt($after)),
-            (int) ($user['id'] ?? 0));
-    }
+    quoteSaveCosts($pdo, $qid, $changes, $user);
     jsonOk(['changed' => count($changes), 'data' => quoteCosting($pdo, $qid)]);
+}
+
+/**
+ * 只改成本单价（[明细 id => 成本单价]）：不动售价、含运费单价、总额、发票、订单金额，留操作日志。
+ * 「内部核算」里的「填写 / 修改成本」和「修改报价单」里只改了成本这两条路都走这里（20261223）。
+ */
+function quoteSaveCosts(PDO $pdo, int $qid, array $changes, array $user, string $via = ''): void
+{
+    if (!$changes) return;
+    $before = quoteCosting($pdo, $qid)['summary'];
+    $pdo->beginTransaction();
+    try {
+        // markup_amount 是「售价 − 成本」的冗余列，和「修改报价单」保持同一个写法
+        $up = $pdo->prepare("UPDATE customer_quote_items SET cost_price = ?, markup_amount = sell_price - ? WHERE id = ? AND quote_id = ?");
+        foreach ($changes as $iid => $cost) $up->execute([$cost, $cost, $iid, $qid]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        jsonError('保存失败：' . $e->getMessage(), 500);
+    }
+    $after = quoteCosting($pdo, $qid)['summary'];
+    $txt = fn (array $s) => $s['complete'] ? number_format((float) $s['cost_total']) : ('未填全（差 ' . $s['missing_cost_lines'] . ' 行）');
+    opLog($pdo, 'customer_quote', $qid, 'update_costs',
+        sprintf('%s改了 %d 行成本单价；成本合计 %s → %s', $via, count($changes), $txt($before), $txt($after)),
+        (int) ($user['id'] ?? 0));
 }
 
 /** 导出共用：报价单头上的几行信息 */

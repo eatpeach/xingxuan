@@ -1306,14 +1306,6 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
     // 提交后锁定（20261112）：销售只能「追加物料」走审批；管理员可直接改（下面强制写原因）
     quoteRequireEditable($pdo, $q, $user);
 
-    // 已收款 / 已成交的单，强制要求写修改原因（审计要求）
-    $wasPaid = !empty($q['paid_at']) ? 1 : 0;
-    $isWon = ($q['deal_status'] ?? '') === 'won' || quoteIsLocked($pdo, $q);
-    $reason = trim((string) ($input['reason'] ?? ''));
-    if (($wasPaid || $isWon) && $reason === '') {
-        jsonError('这张报价单已成交/已收款，修改必须填写原因');
-    }
-
     // 校验并标准化明细
     $valid = [];
     foreach ($items as $it) {
@@ -1336,6 +1328,8 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
             'brand_display' => (string) ($it['brand_display'] ?? ''),
             'model_display' => (string) ($it['model_display'] ?? ''),
             'show_brand' => isset($it['show_brand']) ? (int) (bool) $it['show_brand'] : 1,
+            // 原来漏了这一项，下面 INSERT 用的 $v['lead_time'] 一直是空的：改一次报价单，每行的货期就没了
+            'lead_time' => (string) ($it['lead_time'] ?? ''),
             'remark' => (string) ($it['remark'] ?? ''),
         ];
     }
@@ -1350,6 +1344,33 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
     // 运费方式 / 总运费：前端带了就改，没带沿用报价单上的
     $freightMode = array_key_exists('freight_mode', $input) ? freightMode($input['freight_mode']) : freightMode($q['freight_mode'] ?? 'collect');
     $freightAmount = array_key_exists('freight_amount', $input) ? max(0.0, (float) $input['freight_amount']) : (float) ($q['freight_amount'] ?? 0);
+
+    /* 【20261223】只改了成本 → 只存成本，不重算、不作废发票、不用填原因。
+     * 以前在这里改成本（比如当初售价、成本填成一样的，后来才知道真实成本），一保存就把已开的发票作废，
+     * 只能重开。成本客户看不到，单据上一个字都不变，没有理由作废。
+     * 判断标准：行数、顺序、每行的 产品 / 规格 / 单位 / 数量 / 单价 / 品牌型号 / 货期 / 备注、运费方式和金额全都没变。
+     * 有任何一项变了，照旧走下面的完整修改（重算运费、作废发票、要填原因）。 */
+    $costOnly = quoteCostOnlyChanges($q, $oldItems, $valid, $freightMode, $freightAmount);
+    if ($costOnly !== null) {
+        quoteSaveCosts($pdo, $qid, $costOnly, $user, '在「修改报价单」里');
+        jsonOk([
+            'cost_only' => true,
+            'changed' => count($costOnly),
+            'invoice_voided' => '',
+            'total_before' => $totalBefore,
+            'total_after' => $totalBefore,
+            'diff' => 0,
+            'items_count' => count($valid),
+        ]);
+    }
+
+    // 已收款 / 已成交的单，强制要求写修改原因（审计要求）
+    $wasPaid = !empty($q['paid_at']) ? 1 : 0;
+    $isWon = ($q['deal_status'] ?? '') === 'won' || quoteIsLocked($pdo, $q);
+    $reason = trim((string) ($input['reason'] ?? ''));
+    if (($wasPaid || $isWon) && $reason === '') {
+        jsonError('这张报价单已成交/已收款，修改必须填写原因');
+    }
     $preview = freightAllocate(
         array_map(fn ($v) => ['qty' => $v['qty'], 'price' => $v['sell_price']], $valid),
         $freightMode === 'in_price' ? $freightAmount : 0.0,
@@ -1460,6 +1481,35 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
         'order_synced' => $order ? $order['no'] : null,
         'was_paid' => $wasPaid,
     ]);
+}
+
+/**
+ * 「修改报价单」提交的明细和原来比，是不是只改了成本（20261223）。
+ * 是 → 返回 [明细 id => 新成本单价]（一行都没改也返回空数组）；客户看得到的任何一项变了 → 返回 null。
+ * 按顺序一行一行比：行数、顺序变了也算变了。
+ */
+function quoteCostOnlyChanges(array $q, array $oldItems, array $valid, string $freightMode, float $freightAmount): ?array
+{
+    if (count($oldItems) !== count($valid)) return null;
+    if (freightMode($q['freight_mode'] ?? 'collect') !== $freightMode) return null;
+    $oldFreight = $freightMode === 'collect' ? 0.0 : (float) ($q['freight_amount'] ?? 0);
+    $newFreight = $freightMode === 'collect' ? 0.0 : $freightAmount;
+    if (abs($oldFreight - $newFreight) > 1e-6) return null;
+    $str = fn ($v) => trim((string) ($v ?? ''));
+    $num = fn ($a, $b) => abs((float) $a - (float) $b) < 1e-9;
+    $changes = [];
+    foreach (array_values($oldItems) as $i => $o) {
+        $v = $valid[$i];
+        if ((int) $v['inquiry_item_id'] !== (int) $o['inquiry_item_id']) return null;
+        foreach (['product_name', 'spec', 'brand_display', 'model_display', 'lead_time', 'remark'] as $k) {
+            if ($str($v[$k]) !== $str($o[$k] ?? '')) return null;
+        }
+        if (($str($v['unit']) ?: '件') !== ($str($o['unit']) ?: '件')) return null;
+        if ((int) $v['show_brand'] !== (int) ($o['show_brand'] ?? 1)) return null;
+        if (!$num($v['qty'], $o['qty']) || !$num($v['sell_price'], $o['sell_price'])) return null;
+        if (!$num($v['cost_price'], $o['cost_price'] ?? 0)) $changes[(int) $o['id']] = (float) $v['cost_price'];
+    }
+    return $changes;
 }
 
 /** 报价单修订历史 */
