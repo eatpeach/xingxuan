@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react'
 import { Alert, Button, Card, Empty, Input, Modal, Popconfirm, Segmented, Space, Table, Tag, Tooltip, Typography, message } from 'antd'
 import { api } from '../../api'
+import { payViaShort } from '../../utils/payVia'
 
 /**
  * 税票登记（20261127）——财务管理里的两个页签共用
  *   side = out：给客户开税票（已确认到账的单自动进来；客户要求先开票再付款的，财务可手动加）
  *   side = in ：找供应商拿税票（确认到账后才进来；一张单几家供应商就是几行）
  * 只点按钮登记，不填税票号。状态和默认规则见 backend/api/handlers/tax_invoice.php
+ * 客户先付了私账 / 人民币、对公还没转的单在「等对公」里（20261224），点「对公到了」就进「未开」
  */
 
 const money = (currency: string, v: any) =>
@@ -32,13 +34,14 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
   const isOut = side === 'out'
   const doneWord = isOut ? '已开票' : '已收票'
   const todoWord = isOut ? '未开' : '未收到'
-  const [filter, setFilter] = useState<'todo' | 'done' | 'skip' | 'all'>('todo')
+  const [filter, setFilter] = useState<'todo' | 'wait' | 'done' | 'skip' | 'all'>('todo')
   const [kw, setKw] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [addKw, setAddKw] = useState('')
 
   const counts = useMemo(() => ({
     todo: rows.filter(taxNeedsAction).length,
+    wait: rows.filter((r) => r.state === 'wait').length,
     done: rows.filter((r) => r.state === 'done' && !r.changed).length,
     skip: rows.filter((r) => r.state === 'skip').length,
     all: rows.length,
@@ -56,6 +59,7 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
   const shown = rows.filter((r) => {
     if (!hit(r, kw)) return false
     if (filter === 'todo') return taxNeedsAction(r)
+    if (filter === 'wait') return r.state === 'wait'
     if (filter === 'done') return r.state === 'done' && !r.changed
     if (filter === 'skip') return r.state === 'skip'
     return true
@@ -64,6 +68,12 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
   const mark = async (r: any, status: 'todo' | 'done' | 'skip' | 'remove', okText: string) => {
     await api.post('markTaxInvoice', { order_id: r.order_id, side, supplier_name: r.supplier_name || '', status })
     message.success(okText)
+    reload()
+  }
+
+  const corpArrived = async (r: any) => {
+    await api.post('saveDealPay', { order_id: r.order_id, corp: 'done' })
+    message.success('记好了：对公已到，这单转到「未开」')
     reload()
   }
 
@@ -85,7 +95,19 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
         ? <Tooltip title="对私付款的单统一不用开税票。如果这单其实要开，点右边「改为未开」。"><Tag>对私·无需开票</Tag></Tooltip>
         : <Tag>无需开票</Tag>
     }
-    return <Tag color="orange">{todoWord}</Tag>
+    if (r.state === 'wait') {
+      return (
+        <Tooltip title={<>客户先付了{payViaShort(r.pay_via)}，对公还没转过来。{r.corp_note && <div>{r.corp_note}</div>}</>}>
+          <Tag color="gold">{payViaShort(r.pay_via)}·等对公</Tag>
+        </Tooltip>
+      )
+    }
+    return (
+      <>
+        <Tag color="orange">{todoWord}</Tag>
+        {r.why === 'corp_done' && <div style={{ fontSize: 12, color: '#389e0d', marginTop: 2 }}>对公 {String(r.corp_at || '').slice(5, 10)} 到账</div>}
+      </>
+    )
   }
 
   const columns: any[] = [
@@ -128,7 +150,12 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
     {
       title: '付款方式',
       width: 110,
-      render: (_: any, r: any) => CHANNEL[r.payment_channel] || <span style={{ color: '#bbb' }}>-</span>,
+      render: (_: any, r: any) => (
+        <>
+          {CHANNEL[r.payment_channel] || <span style={{ color: '#bbb' }}>-</span>}
+          {['wait', 'done'].includes(r.corp_state) && <div style={{ fontSize: 12, color: '#d48806' }}>先付{payViaShort(r.pay_via)}</div>}
+        </>
+      ),
     },
     {
       title: '到账时间',
@@ -156,6 +183,18 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
             <Popconfirm title={`确认已按新金额${isOut ? '重开税票' : '收到重开的税票'}？`} onConfirm={() => mark(r, 'done', '已登记')}>
               <Button type="primary" danger size="small">已重开</Button>
             </Popconfirm>
+          )
+        }
+        if (r.state === 'wait') {
+          return (
+            <Space size={10}>
+              <Popconfirm title="对公的钱到公司账户了？" description="点了就转到「未开」，等着开税票" okText="到了" cancelText="还没" onConfirm={() => corpArrived(r)}>
+                <Button type="primary" size="small">对公到了</Button>
+              </Popconfirm>
+              <Popconfirm title="对公还没到，税票已经先开了？" onConfirm={() => mark(r, 'done', '已登记：已开票')}>
+                <a style={{ color: '#888' }}>已先开票</a>
+              </Popconfirm>
+            </Space>
           )
         }
         if (r.state === 'todo') {
@@ -192,7 +231,7 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
     <Card>
       <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
         {isOut
-          ? '客户确认到账（成交）的单会自动出现在这里，开完税票点「确认已开票」。客户要求先开税票再付款的，点右上角「添加未到账的单」。对私付款的单默认不用开。'
+          ? '客户确认到账（成交）的单会自动出现在这里，开完税票点「确认已开票」。客户要求先开税票再付款的，点右上角「添加未到账的单」。对私付款的单默认不用开；先付了私账 / 人民币、说好还要转对公的，在「等对公」里。'
           : '客户确认到账后，这张单的每家供应商各占一行，收到供应商开给我们的税票就点「确认已收票」。对私付款的单默认不用开。'}
       </Typography.Paragraph>
       {counts.todo > 0 && rows.some((r) => r.changed) && (
@@ -209,6 +248,7 @@ export default function TaxInvoices({ side, rows, addable, canOperate, loading, 
           onChange={(v) => setFilter(v as any)}
           options={[
             { label: `${todoWord} (${counts.todo})`, value: 'todo' },
+            ...(isOut ? [{ label: `等对公 (${counts.wait})`, value: 'wait' }] : []),
             { label: `${doneWord} (${counts.done})`, value: 'done' },
             { label: `无需开票 (${counts.skip})`, value: 'skip' },
             { label: `全部 (${counts.all})`, value: 'all' },

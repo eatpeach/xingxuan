@@ -31,6 +31,7 @@ import SupplierBreakdown, { SupplierTags } from './SupplierBreakdown'
 import DispatchModal, { DispatchCoverageHint } from './DispatchModal'
 import ItemImage, { hasAnyImage } from '../utils/ItemImage'
 import { DealConfirmButton, DealConfirmLogs, DealLastAction, canOperateDeal, channelLabel } from './inquiry/DealConfirm'
+import { CorpTodoButton } from '../components/CorpTodo'
 import { OpenOrderModal, PaymentPicker, normChannel, useActiveAccounts, channelDefaults } from './inquiry/DealTerms'
 import type { PaymentValue } from './inquiry/DealTerms'
 import FactoryRebatePanel from './inquiry/FactoryRebate'
@@ -196,6 +197,8 @@ export default function InquiriesPage() {
   const [scope, setScope] = useState<'mine' | 'all'>('mine')
   const [inqCounts, setInqCounts] = useState<{ mine: number; all: number }>({ mine: 0, all: 0 })
   const [editBasic, setEditBasic] = useState<any>(null)
+  // 列表每刷新一次，「催对公 / 开税票」的数也跟着刷新
+  const [listTick, setListTick] = useState(0)
 
   const setInquiryPool = async (id: number, target: string, reason = '') => {
     await api.post('setInquiryPool', { id, pool: target, reason })
@@ -344,9 +347,10 @@ export default function InquiriesPage() {
       },
     },
     {
-      // 确认到账才算成交（20261112）：开单后是待付款，跟单确认客户已付款后点这里
+      // 确认到账才算成交（20261112）：开单后是待付款，跟单确认客户已付款后点这里。
+      // 确认过的下面带一个小标：对公 / 人民币·等对公 / 对公已到（20261224）
       title: '确认到账',
-      width: 112,
+      width: 124,
       search: false,
       render: (_, r: any) =>
         r.deal ? (
@@ -368,6 +372,7 @@ export default function InquiriesPage() {
       render: (_, r: any) => {
         const t = r.deal?.tax
         if (t === 'done') return <Tag color="green">已开票</Tag>
+        if (t === 'wait') return <Tooltip title="客户先付了私账 / 人民币，等对公转过来再开"><Tag>等对公</Tag></Tooltip>
         if (t === 'todo') return <Tag color="orange">未开票</Tag>
         if (t === 'changed') return <Tooltip title="开票后订单金额变了，财务需要重开税票"><Tag color="red">需重开</Tag></Tooltip>
         if (t === 'skip') return <Tag>无需开票</Tag>
@@ -456,7 +461,7 @@ export default function InquiriesPage() {
         rowKey="id"
         columns={cols}
         bordered
-        scroll={{ x: 1130 }}
+        scroll={{ x: 1142 }}
         onRow={(r: any) => customerRowClass(r)}
         params={{ pool }}
         // 搜索区默认展开：筛选项（编号/标题/状态/创建时间区间）常用，收起来还要多点一次
@@ -474,6 +479,7 @@ export default function InquiriesPage() {
             page_size: params.pageSize,
           })
           setInqCounts({ mine: Number(data.mine_count || 0), all: Number(data.all_count || 0) })
+          setListTick((n) => n + 1)
           return { data: groupByCustomer(data.items || []), total: data.total, success: true }
         }}
         headerTitle={
@@ -499,6 +505,7 @@ export default function InquiriesPage() {
           </Space>
         }
         toolBarRender={() => [
+          <CorpTodoButton key="corp" refreshKey={listTick} onOpen={setDetailId} onChanged={() => ref.current?.reload()} />,
           <NewInquiry
             key="add"
             presetCustomerId={presetCustomerId}
@@ -1632,7 +1639,7 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                   },
                   {
                     title: '成交',
-                    width: 130,
+                    width: 140,
                     render: (_, o: any) => (
                       <Space direction="vertical" size={2}>
                         {o.deal_confirmed_at ? <Tag color="success">已成交</Tag> : <Tag color="warning">待付款（未成交）</Tag>}
@@ -1644,11 +1651,17 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                             currency: o.currency || 'IDR',
                             confirmed: !!o.deal_confirmed_at,
                             payment_channel: quotes.find((q: any) => q.id === o.quote_id)?.payment_channel || '',
+                            tax_rate: Number(o.tax_rate || 0),
+                            pay_via: o.deal_pay_via || '',
+                            corp_state: o.corp_state || '',
+                            corp_note: o.corp_note || '',
+                            corp_at: o.corp_at,
                             paid_confirmed: Number(o.paid_sum || 0),
                             can_operate: canOperateDeal(data || {}),
                           }}
                           customer={data?.customer_short_name || data?.customer_name || ''}
                           title={data?.title || data?.no || ''}
+                          askOld
                           onDone={() => {
                             load()
                             setDealLogKey((k) => k + 1)

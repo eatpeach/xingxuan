@@ -43,6 +43,10 @@ if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     if [ -f "$TEST_DIR/backend/tests/supplier_deal_test.php" ]; then
         php "$TEST_DIR/backend/tests/supplier_deal_test.php" > "$TEST_DIR/t10.log" 2>&1 || { cat "$TEST_DIR/t10.log"; echo "  ✗ 供应商成交测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     fi
+    # 确认到账分对公 / 对私 / 人民币（20261224）：先付私账的照样算当周业绩、对公到了不重复算；提醒和税票清单跟着走；客户看不到
+    if [ -f "$TEST_DIR/backend/tests/deal_pay_via_test.php" ]; then
+        php "$TEST_DIR/backend/tests/deal_pay_via_test.php" > "$TEST_DIR/t11.log" 2>&1 || { cat "$TEST_DIR/t11.log"; echo "  ✗ 确认到账付款方式测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
     # 发票条款默认值（20261219）：交货地默认送货到客户指定地址；改默认之前开出去的发票不跟着变
     if [ -f "$TEST_DIR/backend/tests/doc_terms_test.php" ]; then
         php "$TEST_DIR/backend/tests/doc_terms_test.php" > "$TEST_DIR/t8.log" 2>&1 || { cat "$TEST_DIR/t8.log"; echo "  ✗ 发票条款测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }

@@ -6,6 +6,8 @@ import { useNavigate } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { api } from '../api'
 import { copyText } from '../utils/copyText'
+import { corpTodoText, isPrepaid, payTag, sumText } from '../utils/payVia'
+import type { CorpTodoItem } from '../utils/payVia'
 
 /**
  * 周报（20261218）
@@ -68,6 +70,10 @@ export default function WeeklyReportPage() {
     ? `标「客户」的 ${leads.filter((l) => l.sheet_mode && l.tag === '客户').length} 条`
     : `精准客户 ${preciseCount} 条`
   const pendingIdr = (data?.pending_total || []).find((t: any) => t.currency === 'IDR')
+  // 客户先付了私账 / 人民币、对公还没转的：照样算业绩，但要单独说明 + 催（20261224）
+  const waitCorp: any[] = (data?.deals || []).filter((d: any) => d.corp_state === 'wait')
+  const waitCorpText = sumText(waitCorp.map((d) => ({ currency: d.currency, amount: d.total_amount })))
+  const corpTodo: CorpTodoItem[] = data?.corp_todo || []
 
   const rangeText = week
     ? `${jkt(week.start).format('M/D')} 周五 20:00 – ${jkt(week.end).format('M/D')} 周五 20:00`
@@ -81,7 +87,8 @@ export default function WeeklyReportPage() {
     L.push('')
     L.push('一、本周概览')
     L.push(`- 到账：${idr?.orders || 0} 单，${tiao(idr?.amount || 0)}${prev ? `（上周 ${prev.orders} 单，${tiao(prev.amount)}）` : ''}`)
-    others.forEach((t: any) => L.push(`- ${t.currency} 到账：${t.orders} 单，${tiao(t.amount, t.currency)}`))
+    others.forEach((t: any) => L.push(`- ${t.currency} 到账：${t.orders} 单，${tiao(t.amount, t.currency)}${t.profit_orders ? `，毛利 ${tiao(t.profit, t.currency)}` : ''}`))
+    if (waitCorp.length) L.push(`- 其中 ${waitCorp.length} 单（${waitCorpText}）客户先付的私账 / 人民币，已算业绩，对公还没转`)
     if (idr) L.push(`- 毛利：${tiao(idr.profit)}，毛利率 ${pct(idr.margin_pct)}（已核算 ${idr.profit_orders}/${idr.orders} 单${idr.no_profit_orders ? `，${idr.no_profit_orders} 单没填真实成本未计入` : ''}）`)
     L.push(`- 进线：${leads.length} 条，其中${leadHeadline}${prev ? `（上周 ${prev.leads} 条）` : ''}`)
     L.push(`- 新商机 ${data.other.new_inquiries} 个，发出报价 ${data.other.quotes_sent} 张，新客户 ${data.other.new_customers} 个`)
@@ -102,10 +109,11 @@ export default function WeeklyReportPage() {
     L.push('')
     L.push('五、下周要做的事')
     ;(data.lead_todo || []).slice(0, 8).forEach((x: any) => L.push(`- 跟进进线 ${x.name}（${x.owner_name}）：${x.todo}${x.overdue ? `，已卡 ${x.stalled_days} 天` : ''}`))
+    corpTodo.slice(0, 8).forEach((x) => L.push(`- ${x.step === 'corp' ? '催对公' : '开税票'} ${x.customer_name}${x.customer_code ? `（${x.customer_code}）` : ''}：${x.tax_rate > 0 ? '含税 ' : ''}${tiao(x.amount, x.currency)}，${corpTodoText(x)} — ${x.owner_name}`))
     ;(data.pending || []).slice(0, 8).forEach((p: any) => L.push(`- 催款 ${p.customer_name}${p.customer_code ? `（${p.customer_code}）` : ''}：${tiao(p.total_amount, p.currency)}，开单 ${p.days} 天未到账 — ${p.owner}`))
     if ((data.need_cost || []).length) L.push(`- 补成本：${data.need_cost.length} 张到账单没填真实成本，毛利没算全`)
     return L.join('\n')
-  }, [data, week, rangeText, idr, others, prev, leads, leadHeadline])
+  }, [data, week, rangeText, idr, others, prev, leads, leadHeadline, waitCorp.length, waitCorpText, corpTodo])
 
   const maxAmt = Math.max(1, ...trend.map((t) => t.amount))
   const maxLeads = Math.max(1, ...trend.map((t) => t.leads))
@@ -146,6 +154,7 @@ export default function WeeklyReportPage() {
                   <div className="v">{tiao(idr?.amount || 0)}</div>
                   <div className="s">{idr?.orders || 0} 单{prev ? ` · 上周 ${tiao(prev.amount)}` : ''}</div>
                   {others.map((t: any) => <div className="s" key={t.currency}>{t.currency}：{t.orders} 单 {tiao(t.amount, t.currency)}</div>)}
+                  {waitCorp.length > 0 && <div className="s warn">其中 {waitCorp.length} 单 {waitCorpText} 对公还没转</div>}
                 </Card>
               </Col>
               <Col xs={12} md={6}>
@@ -153,6 +162,7 @@ export default function WeeklyReportPage() {
                   <div className="k">本周毛利</div>
                   <div className="v" style={{ color: (idr?.profit || 0) < 0 ? '#cf1322' : '#389e0d' }}>{idr ? tiao(idr.profit) : '-'}</div>
                   <div className="s">毛利率 {pct(idr?.margin_pct)} · 已核算 {idr?.profit_orders || 0}/{idr?.orders || 0} 单</div>
+                  {others.filter((t: any) => t.profit_orders).map((t: any) => <div className="s" key={t.currency}>{t.currency}：{tiao(t.profit, t.currency)}</div>)}
                   {!!idr?.no_profit_orders && <div className="s warn">{idr.no_profit_orders} 单没填真实成本，没算进来</div>}
                 </Card>
               </Col>
@@ -214,7 +224,10 @@ export default function WeeklyReportPage() {
                       {
                         title: '客户', render: (_: any, r: any) => (
                           <div>
-                            <div><b>{r.customer_name}</b> {r.customer_code && <span className="muted">{r.customer_code}</span>}</div>
+                            <div>
+                              <b>{r.customer_name}</b> {r.customer_code && <span className="muted">{r.customer_code}</span>}
+                              {isPrepaid(r.pay_via) && <Tag color={payTag(r.pay_via, r.corp_state)?.color} style={{ marginLeft: 6 }}>{payTag(r.pay_via, r.corp_state)?.text}</Tag>}
+                            </div>
                             <div className="muted small">{r.no}{r.inquiry_title ? ` · ${r.inquiry_title}` : ''}</div>
                           </div>
                         ),
@@ -314,6 +327,17 @@ export default function WeeklyReportPage() {
                       <span className="muted small">{x.todo}</span>
                     </div>
                   ))}
+                  {corpTodo.length > 0 && (
+                    <>
+                      <div className="sub" style={{ marginTop: 14 }}>催客户对公转账、开税票（{corpTodo.length} 单）</div>
+                      {corpTodo.slice(0, 10).map((x) => (
+                        <div key={x.order_id} className="todo-row" onClick={() => openInquiry(x.inquiry_id || undefined)}>
+                          <span><Tag color={x.step === 'corp' ? 'orange' : 'blue'}>{x.step === 'corp' ? '催对公' : '开税票'}</Tag><b>{x.customer_name}</b> <span className="muted small">{x.owner_name} · {corpTodoText(x)}</span></span>
+                          <span style={{ whiteSpace: 'nowrap' }}>{x.tax_rate > 0 && <span className="muted small">含税 </span>}{tiao(x.amount, x.currency)}</span>
+                        </div>
+                      ))}
+                    </>
+                  )}
                   <div className="sub" style={{ marginTop: 14 }}>已开单未到账（要催款）</div>
                   {(data.pending || []).length === 0 && <div className="muted small">没有</div>}
                   {(data.pending || []).slice(0, 10).map((p: any) => (
@@ -337,7 +361,7 @@ const css = `
 .wk .kpi .v{font-size:28px;font-weight:700;line-height:1.25;margin:4px 0;font-variant-numeric:tabular-nums}
 .wk .kpi .v small{font-size:14px;font-weight:400;color:#888}
 .wk .kpi .s{color:#888;font-size:12px}
-.wk .warn{color:#d46b08}
+.wk .warn,.wk .kpi .s.warn{color:#d46b08}
 .wk .minor{margin-top:12px;color:#555}
 .wk .muted{color:#999}
 .wk .small{font-size:12px}

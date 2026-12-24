@@ -195,9 +195,10 @@ const COSTING_INTERNAL_ITEM_FIELDS = ['cost_price', 'markup_amount', 'source_sup
 /** 报价单上的内部字段：加价策略（里面可能带供应商名和加价比例）、按供应商拆分（带成本和毛利） */
 const COSTING_INTERNAL_QUOTE_FIELDS = ['markup_strategy', 'suppliers', 'supplier_count', 'costing'];
 
-/** 订单上的内部字段：成本、供应商、返佣 / 佣金（合同打印页会带订单信息，那也是给客户的出口） */
+/** 订单上的内部字段：成本、供应商、返佣 / 佣金、钱先进了哪个账户（合同打印页会带订单信息，那也是给客户的出口） */
 const COSTING_INTERNAL_ORDER_FIELDS = ['cost_amount', 'supplier_name', 'commission_rule_json', 'channel_partner_id',
-    'factory_rebate_amount', 'factory_rebate_confirmed_at', 'factory_rebate_confirmed_by', 'factory_rebate_remark', 'costing'];
+    'factory_rebate_amount', 'factory_rebate_confirmed_at', 'factory_rebate_confirmed_by', 'factory_rebate_remark', 'costing',
+    'deal_pay_via', 'corp_state', 'corp_note', 'corp_at', 'corp_by'];
 
 function orderCustomerView(array $o): array
 {

@@ -9,10 +9,12 @@
  * 只是「点一下登记」，不填税票号、不传文件。
  *
  * 一行的状态（没登记过的按默认规则算，登记过的以登记为准）：
- *   todo 未开 / done 已开（已收） / skip 无需开票
- * 默认规则：
+ *   wait 等客户对公转账（只有客户侧有） / todo 未开 / done 已开（已收） / skip 无需开票
+ * 默认规则（从上往下，先中先算）：
+ *   - 客户先付了私账 / 人民币、还要补对公的（orders.corp_state，20261224）：
+ *       还没转 → 客户侧「等对公」，转过来了 → 未开；供应商侧两种都是未收到（反正要走公账，票要拿）；说好不用补 → 无需开票
  *   - 上线前（tax_invoice.cutoff 之前）已确认到账的老单：统一算已处理（history）
- *   - 对私付款的单：无需开票
+ *   - 确认到账时选了「对公」→ 未开；开单时约定对私的 → 无需开票
  *   - 其他：未开
  * 进清单的条件：
  *   - 客户侧：已确认到账；或财务手动加进来的（客户要求先开税票再付款）
@@ -46,11 +48,16 @@ function _taxSuppliersOf(string $headName, array $fromItems): array
     return $out ?: [''];   // '' = 这张单没填供应商，也要占一行，不然财务会漏
 }
 
-/** 没登记过的行，默认是什么状态 */
-function _taxDefault(array $o, string $cutoff): array
+/** 没登记过的行，默认是什么状态。$side：out 客户侧 / in 供应商侧 */
+function _taxDefault(array $o, string $cutoff, string $side = 'out'): array
 {
+    $corp = (string) ($o['corp_state'] ?? '');
+    if ($corp === 'wait') return $side === 'out' ? ['wait', 'corp_wait'] : ['todo', ''];
+    if ($corp === 'done') return ['todo', $side === 'out' ? 'corp_done' : ''];
+    if ($corp === 'none') return ['skip', 'private'];
     $confirmed = (string) ($o['deal_confirmed_at'] ?? '');
     if ($cutoff !== '' && $confirmed !== '' && $confirmed <= $cutoff) return ['done', 'history'];
+    if (($o['deal_pay_via'] ?? '') === 'company') return ['todo', ''];
     if (in_array((string) ($o['payment_channel'] ?? ''), ['private_idr', 'private_cny'], true)) return ['skip', 'private'];
     return ['todo', ''];
 }
@@ -65,7 +72,7 @@ function handle_listTaxInvoices(PDO $pdo, array $input, array $user): void
     $cutoff = _taxCutoff($pdo);
 
     $orders = $pdo->query("SELECT o.id, o.no AS order_no, o.quote_id, o.total_amount, o.currency, o.supplier_name,
-               o.deal_confirmed_at, o.created_at, o.contract_no,
+               o.deal_confirmed_at, o.created_at, o.contract_no, o.deal_pay_via, o.corp_state, o.corp_note, o.corp_at,
                q.inquiry_id, q.payment_channel, q.tax_rate, q.tax_included,
                i.no AS inquiry_no, i.title AS inquiry_title,
                c.name AS customer_name, c.short_name AS customer_short_name, c.code AS customer_code
@@ -99,7 +106,7 @@ function handle_listTaxInvoices(PDO $pdo, array $input, array $user): void
             $state = (string) $m['status'];
             $why = 'manual';
         } else {
-            [$state, $why] = _taxDefault($o, $cutoff);
+            [$state, $why] = _taxDefault($o, $cutoff, $side);
         }
         return [
             'key' => $o['id'] . '|' . $side . '|' . $supplier,
@@ -117,10 +124,13 @@ function handle_listTaxInvoices(PDO $pdo, array $input, array $user): void
             'currency' => $o['currency'],
             'amount' => $gross,
             'payment_channel' => (string) $o['payment_channel'],
+            'pay_via' => (string) $o['deal_pay_via'], 'corp_state' => (string) $o['corp_state'],
+            'corp_note' => (string) $o['corp_note'], 'corp_at' => $o['corp_at'],
+            'untaxed' => (float) $o['tax_rate'] <= 0,
             'deal_confirmed_at' => $o['deal_confirmed_at'],
             'order_created_at' => $o['created_at'],
             'state' => $state,
-            'why' => $why,      // manual 人工登记 / history 上线前老单 / private 对私 / '' 默认未开
+            'why' => $why,      // manual 人工登记 / history 上线前老单 / private 对私 / corp_wait 等客户对公 / corp_done 对公到了该开了 / '' 默认未开
             // 开票后金额变了：提醒财务重开
             'changed' => $m && $state === 'done' && abs((float) $m['amount'] - $gross) > 0.5,
             'marked_amount' => $m ? (float) $m['amount'] : null,
@@ -220,7 +230,7 @@ function handle_setUserTaxInvoice(PDO $pdo, array $input, array $user): void
 
 /**
  * 商机列表的「客户税票」小标记（只读，登记还是去财务管理里点）。
- * 在 _dealAttachToInquiries 之后调：给 $r['deal'] 加 tax = todo 未开 / done 已开 / skip 无需开 / changed 金额变了要重开 / '' 还没进清单
+ * 在 _dealAttachToInquiries 之后调：给 $r['deal'] 加 tax = wait 等客户对公 / todo 未开 / done 已开 / skip 无需开 / changed 金额变了要重开 / '' 还没进清单
  */
 function _taxAttachToInquiries(PDO $pdo, array &$rows): void
 {
@@ -230,7 +240,7 @@ function _taxAttachToInquiries(PDO $pdo, array &$rows): void
     $in = implode(',', $oids);   // 都是整数，直接拼
     $cutoff = _taxCutoff($pdo);
     $info = [];
-    foreach ($pdo->query("SELECT o.id, o.total_amount, o.currency, o.deal_confirmed_at, q.payment_channel, q.tax_rate, q.tax_included,
+    foreach ($pdo->query("SELECT o.id, o.total_amount, o.currency, o.deal_confirmed_at, o.deal_pay_via, o.corp_state, q.payment_channel, q.tax_rate, q.tax_included,
             t.status AS t_status, t.amount AS t_amount
         FROM orders o
         LEFT JOIN customer_quotes q ON q.id = o.quote_id

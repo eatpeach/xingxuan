@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { PageContainer } from '@ant-design/pro-components'
 import { Button, Card, Empty, Input, Modal, Popconfirm, Space, Table, Tag, Tooltip, Typography, message } from 'antd'
+import { useLocation } from 'react-router-dom'
 import { api } from '../api'
 import TaxInvoices, { taxNeedsAction } from './finance/TaxInvoices'
 
@@ -21,7 +22,9 @@ const money = (currency: string, v: any) =>
   `${currency === 'CNY' ? '¥' : 'Rp'} ${Math.round(Number(v || 0)).toLocaleString()}`
 
 export default function FinancePage() {
-  const [tab, setTab] = useState<'pending' | 'receivable' | 'refund' | 'tax_out' | 'tax_in'>('pending')
+  // 从「催对公 / 开税票」的提醒点过来，直接打开「给客户开税票」
+  const from = (useLocation().state as any)?.tab
+  const [tab, setTab] = useState<'pending' | 'receivable' | 'refund' | 'tax_out' | 'tax_in'>(['tax_out', 'tax_in'].includes(from) ? from : 'pending')
   const [pending, setPending] = useState<any[]>([])
   const [receivables, setReceivables] = useState<any[]>([])
   const [refunds, setRefunds] = useState<any[]>([])

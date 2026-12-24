@@ -597,7 +597,7 @@ git push
   **改不了别的分公司的任何东西**。这张清单只许放纯读取的接口，会落库的一律不许加。`backend/tests/branch_read_all_test.php` 守着这条。
 - 改完用 `backend/tests/_call.php` 在库的副本上验证：拿一个三宝垄账号去调雅加达的数据，必须 403。
 
-**2. 确认到账才算成交（11-12）**：`orders.deal_confirmed_at` 非空才是成交，统计口径统一用 `dealWonSql()`，不要手写。
+**2. 确认到账才算成交（11-12）**：`orders.deal_confirmed_at` 非空才是成交，统计口径统一用 `dealWonSql()`，不要手写。确认时还要选钱是怎么付的，见第 14 条。
 
 **3. 报价单锁定（11-12 / 11-26）**：发出、开单后锁定；管理员和 `users.can_edit_locked_quote = 1` 的账号能改（要写原因、留修改记录）。
 从对比表「重新生成报价单」会连订单、发票一起删，只许管理员。
@@ -670,6 +670,16 @@ git push
 - 🔴 权限和别的模块相反：默认只有管理员，其他角色要在「权限管理」里明确勾上才能看（`roles.ts` 的 `optIn` ↔ 后端 `_sdGuard`）；导入和修改只许管理员。
 - 只写自己的四张表（`supplier_payees` / `supplier_payments` / `supplier_purchase_lines` / `supplier_deal_batches`），不改订单、报价、收款、成本。户名对照和金额只在数据库里，**不要写进代码、测试、提交说明**（测试里全是编的）。
 - 测试：`backend/tests/supplier_deal_test.php`、`frontend/tests/bankStatement.test.ts`。
+
+**14. 确认到账分 对公 / 对私 / 人民币（12-24）**：`handlers/deal_confirm.php`（文件头写着规则）+ `pages/inquiry/PayFields.tsx`、`components/CorpTodo.tsx`、`utils/payVia.ts`。
+- 起因：有的客户先付私账或人民币，过一阵再对公转过来。这种照样是成交，业绩和毛利按「确认到账」那天算进当周；**对公的钱后来到了不改 `deal_confirmed_at`，不会再算一次**。
+- `orders.deal_pay_via` = 钱实际怎么进来的；`customer_quotes.payment_channel` = 开单时约定的（决定印哪个账户、加不加 PPN）。**两回事，别混用。** 上线前确认的老单 `deal_pay_via` 为空，不要批量回填。
+- `orders.corp_state`：`wait` 等客户对公转账 → `done` 转过来了 / `none` 不用补。提醒清单 `dealCorpTodo()` 分两步：催对公 → 对公到了催开税票，税票登记完才消失。
+  工作台顶上、商机管理的「催对公 / 开税票」按钮、周报「下周要做的事」用的是同一份。只在系统里提醒，不发企业微信。
+- 确认时：说好对公的单不预选，必须自己点（预选成对公会漏掉要催的）；说好走私账的单默认「不用补对公」；说好对公、加了 PPN 的单选「不用补」要写原因。
+- 税票登记跟着走（`_taxDefault`）：`wait` → 客户侧「等对公」；`done` → 未开；`none` → 无需开票；人工登记过的照旧优先。
+- 改付款情况走 `saveDealPay`，只动这几个字段、每次进 `deal_confirm_logs`；负责人、管理员、能登记税票的账号能改（所以在 `BRANCH_GUARD_EXEMPT` 里，权限在 handler 内判断）。
+- 这几个字段不给客户看：已加进 `COSTING_INTERNAL_ORDER_FIELDS`。测试 `backend/tests/deal_pay_via_test.php`、`frontend/tests/payVia.test.ts`。
 
 ### F. 数据操作规范
 

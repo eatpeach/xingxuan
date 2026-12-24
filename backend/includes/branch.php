@@ -193,7 +193,8 @@ const BRANCH_IDS_ENTITY = [
  * 不走这道闸的接口：
  * 税票登记是雅加达财务统一做的，开了「可登记税票」的账号要能看到、能点全公司的单（handler 内部自己按权限收口）
  */
-const BRANCH_GUARD_EXEMPT = ['listTaxInvoices', 'markTaxInvoice'];
+const BRANCH_GUARD_EXEMPT = ['listTaxInvoices', 'markTaxInvoice',
+    'saveDealPay'];   // 对公的钱都进总部的公司账户，「对公到了」也是财务看流水点的（20261224）；不是财务的，handler 里只许负责人和管理员
 
 /** 某条数据属于哪个分公司；数据不存在返回 0（让接口自己去报「不存在」） */
 function branchOfEntity(PDO $pdo, string $entity, int $id): int

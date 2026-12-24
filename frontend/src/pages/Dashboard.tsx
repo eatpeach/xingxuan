@@ -22,6 +22,8 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { copyText } from '../utils/copyText'
 import TodayPlans from '../components/TodayPlans'
+import { CorpTodoAlert } from '../components/CorpTodo'
+import { payTag } from '../utils/payVia'
 import DealRankingModal, { useDealRanking } from './DealRanking'
 
 const ORDER_STATUS: Record<string, { color: string; text: string }> = {
@@ -187,6 +189,7 @@ export default function DashboardPage() {
   if (tab === 'plan') {
     return (
       <PageContainer {...header}>
+        <CorpTodoAlert />
         <TodayPlans />
       </PageContainer>
     )
@@ -302,6 +305,8 @@ export default function DashboardPage() {
           }
         />
       )}
+
+      <CorpTodoAlert />
 
       {/* KPI 卡片 */}
       <div className="gn-kpi-grid">
@@ -695,6 +700,7 @@ function DealListModal({
                     {r.confirm_how}
                     {r.deal_last_action === 'confirm' && r.confirmed_by_name ? ` · ${r.confirmed_by_name}` : ''}
                   </div>
+                  {payTag(r.pay_via, r.corp_state) && <Tag color={payTag(r.pay_via, r.corp_state)!.color} style={{ marginInlineEnd: 0 }}>{payTag(r.pay_via, r.corp_state)!.text}</Tag>}
                 </div>
               ),
           },

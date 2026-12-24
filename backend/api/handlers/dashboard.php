@@ -752,6 +752,7 @@ function handle_dashboardDealList(PDO $pdo, array $input, array $user): void
     }
     $rows = $pdo->query("
         SELECT o.id AS order_id, o.no AS order_no, o.total_amount, o.currency, o.created_at, o.deal_confirmed_at, o.deal_last_action,
+               o.deal_pay_via AS pay_via, o.corp_state, o.corp_note, o.corp_at,
                q.no AS quote_no, q.inquiry_id, q.invoice_no, q.payment_channel,
                i.no AS inquiry_no, i.title AS inquiry_title,
                c.code AS customer_code, COALESCE(NULLIF(c.short_name, ''), c.name) AS customer_name,

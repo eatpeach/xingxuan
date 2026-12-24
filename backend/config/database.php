@@ -1007,6 +1007,17 @@ class Database
                 }
             }
             $pdo->exec("CREATE INDEX IF NOT EXISTS idx_orders_deal_confirmed ON orders(deal_confirmed_at)");
+            // 钱是怎么付的 + 对公转账到哪一步（20261224）。只加列不回填：上线前确认的老单 deal_pay_via 为空 = 没记。
+            // 含义见 handlers/deal_confirm.php「钱是怎么付的」一节
+            foreach ([
+                'deal_pay_via' => "TEXT DEFAULT ''",
+                'corp_state' => "TEXT DEFAULT ''",
+                'corp_note' => "TEXT DEFAULT ''",
+                'corp_at' => 'TEXT',
+                'corp_by' => 'INTEGER',
+            ] as $col => $ddl) {
+                if (!in_array($col, $ocols, true)) $pdo->exec("ALTER TABLE orders ADD COLUMN {$col} {$ddl}");
+            }
             // 客户直付工厂的单：我方利润 = 工厂返给我们的差价（20261112）。
             // factory_rebate_amount 为空 = 按「报价货品总额 − 工厂成本」自动算；填了就以填的为准。
             // 工厂把差价打给我们后确认到账，才计入返佣收入

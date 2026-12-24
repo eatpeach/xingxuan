@@ -323,6 +323,8 @@ switch ($action) {
     // 确认到账 / 撤销成交（20261112）
     case 'confirmDealPayment':   handle_confirmDealPayment($pdo, $input, $user); break;
     case 'revokeDealPayment':    handle_revokeDealPayment($pdo, $input, $user); break;
+    case 'saveDealPay':          handle_saveDealPay($pdo, $input, $user); break;
+    case 'listCorpTodo':         handle_listCorpTodo($pdo, $user); break;
     case 'listDealConfirmLogs':  handle_listDealConfirmLogs($pdo, $input); break;
     // 客户直付工厂：应收工厂返佣
     case 'setFactoryRebate':     handle_setFactoryRebate($pdo, $input, $user); break;

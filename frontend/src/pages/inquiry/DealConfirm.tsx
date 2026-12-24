@@ -2,11 +2,19 @@ import { useEffect, useState } from 'react'
 import { Button, Descriptions, Empty, Input, Modal, Space, Spin, Tag, Timeline, message } from 'antd'
 import { CheckCircleOutlined, RollbackOutlined } from '@ant-design/icons'
 import { api } from '../../api'
+import { initialPay, isPrepaid } from '../../utils/payVia'
+import type { CorpState, PayVia } from '../../utils/payVia'
+import { channelLabel, fmtMoney } from './dealText'
+import { DealPayTag, PayFields, payError, payParams } from './PayFields'
+import type { PayValue } from './PayFields'
+
+export { channelLabel, fmtMoney }
 
 /**
  * 确认到账才算成交（20261112）
  * 开单后是「待付款（未成交）」，跟单确认客户已付款后点「确认到账」才计入成交 / 营收；
  * 点错了可以撤销，但必须写原因。每次操作都进成交操作记录（只能新增）。
+ * 确认时要选钱是怎么付的：对公 / 对私 / 人民币（20261224），见 PayFields.tsx
  */
 
 export interface DealInfo {
@@ -20,25 +28,14 @@ export interface DealInfo {
   last_action_at?: string | null
   last_action_by?: string
   payment_channel?: string
+  tax_rate?: number
+  /** 钱实际怎么付的、对公转账到哪一步（20261224） */
+  pay_via?: PayVia
+  corp_state?: CorpState
+  corp_note?: string
+  corp_at?: string | null
   paid_confirmed?: number
   can_operate?: boolean
-}
-
-const CHANNEL_LABEL: Record<string, string> = {
-  company: '对公',
-  private: '对私',
-  private_idr: '对私-印尼盾',
-  private_cny: '对私-人民币',
-  factory: '客户直付工厂',
-}
-
-export const channelLabel = (c?: string) => (c ? CHANNEL_LABEL[c] || c : '未选择')
-
-export function fmtMoney(cur: string, n: number) {
-  const v = Number(n || 0)
-  return cur === 'CNY'
-    ? '¥ ' + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    : 'Rp ' + Math.round(v).toLocaleString('id-ID')
 }
 
 const QUICK_REASONS = ['点错了', '客户付款被退回', '到账金额不对', '客户取消订单']
@@ -58,18 +55,24 @@ export function DealConfirmButton({
   title,
   onDone,
   size = 'small',
+  askOld,
 }: {
   deal: DealInfo
   customer: string
   title: string
   onDone: () => void
   size?: 'small' | 'middle'
+  /** 老单没记付款方式时，要不要显示「标付款方式」。不传 = 只有手动确认过的显示 */
+  askOld?: boolean
 }) {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [revokeOpen, setRevokeOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [reasonErr, setReasonErr] = useState('')
   const [saving, setSaving] = useState(false)
+  const [pay, setPay] = useState<PayValue>({ via: '', corp: 'wait', note: '' })
+  const [payErr, setPayErr] = useState('')
+  const isFactory = deal.payment_channel === 'factory'
 
   const noPerm = deal.can_operate === false
   const permTip = '只有这张单的负责人或管理员才能操作'
@@ -82,15 +85,18 @@ export function DealConfirmButton({
       <Descriptions.Item label="订单金额">
         <b>{fmtMoney(deal.currency, deal.amount)}</b>
       </Descriptions.Item>
-      <Descriptions.Item label="付款方式">{channelLabel(deal.payment_channel)}</Descriptions.Item>
+      <Descriptions.Item label="开单约定">{channelLabel(deal.payment_channel)}</Descriptions.Item>
     </Descriptions>
   )
 
   const doConfirm = async () => {
+    const e = isFactory ? '' : payError(pay, deal)
+    setPayErr(e)
+    if (e) return
     setSaving(true)
     try {
-      await api.post('confirmDealPayment', { order_id: deal.order_id })
-      message.success('已确认到账，此单计为已成交')
+      await api.post('confirmDealPayment', { order_id: deal.order_id, ...(isFactory ? {} : payParams(pay)) })
+      message.success(isPrepaid(pay.via) && pay.corp === 'wait' ? '已算成交。对公还没转，会一直提醒去催' : '已确认到账，此单计为已成交')
       setConfirmOpen(false)
       onDone()
     } catch {
@@ -123,20 +129,23 @@ export function DealConfirmButton({
   return (
     <>
       {deal.confirmed ? (
-        <Button
-          size={size}
-          icon={<RollbackOutlined />}
-          disabled={noPerm}
-          title={noPerm ? permTip : undefined}
-          onClick={(e) => {
-            e.stopPropagation()
-            setReason('')
-            setReasonErr('')
-            setRevokeOpen(true)
-          }}
-        >
-          撤销
-        </Button>
+        <Space direction="vertical" size={4}>
+          <Button
+            size={size}
+            icon={<RollbackOutlined />}
+            disabled={noPerm}
+            title={noPerm ? permTip : undefined}
+            onClick={(e) => {
+              e.stopPropagation()
+              setReason('')
+              setReasonErr('')
+              setRevokeOpen(true)
+            }}
+          >
+            撤销
+          </Button>
+          <DealPayTag deal={deal} customer={customer} canEdit={!noPerm} askOld={askOld ?? deal.last_action === 'confirm'} onDone={onDone} />
+        </Space>
       ) : (
         <Button
           size={size}
@@ -147,6 +156,8 @@ export function DealConfirmButton({
           style={noPerm ? undefined : { background: '#52c41a', borderColor: '#52c41a' }}
           onClick={(e) => {
             e.stopPropagation()
+            setPay({ ...initialPay(deal.payment_channel), note: '' })
+            setPayErr('')
             setConfirmOpen(true)
           }}
         >
@@ -181,8 +192,11 @@ export function DealConfirmButton({
             财务已确认收款 {fmtMoney(deal.currency, Number(deal.paid_confirmed))}
           </div>
         )}
-        <div style={{ lineHeight: 1.7 }}>
-          确认客户已经付款？确认后此单计为已成交，计入工作台成交和营收。点错了可以撤销，但撤销时必须填写原因。
+        {isFactory
+          ? <div style={{ lineHeight: 1.7 }}>客户直接把钱打给工厂的单。确认客户已经付给工厂了？</div>
+          : <PayFields value={pay} onChange={(x) => { setPay(x); setPayErr('') }} deal={deal} error={payErr} />}
+        <div style={{ lineHeight: 1.7, marginTop: 14, paddingTop: 10, borderTop: '1px solid #f0f0f0', color: '#8c8c8c', fontSize: 13 }}>
+          确认后算已成交，计入工作台成交和营收。点错了可以撤销，撤销时要写原因。
         </div>
       </Modal>
 
@@ -260,7 +274,7 @@ export function DealConfirmLogs({ inquiryId, refreshKey }: { inquiryId: number; 
       .finally(() => setLoading(false))
   }, [inquiryId, refreshKey])
 
-  const color: Record<string, string> = { confirm: 'green', revoke: 'red', migrate: 'gray', import: 'gray', migrate_rollback: 'gray' }
+  const color: Record<string, string> = { confirm: 'green', revoke: 'red', migrate: 'gray', import: 'gray', migrate_rollback: 'gray', corp_wait: 'orange', corp_done: 'green' }
   return (
     <section className="inq-card">
       <div className="inq-card-title">
@@ -283,7 +297,7 @@ export function DealConfirmLogs({ inquiryId, refreshKey }: { inquiryId: number; 
                     {r.order_no && <span className="muted">订单 {r.order_no}</span>}
                     <span className="muted">{fmtMoney(r.currency || 'IDR', Number(r.amount || 0))}</span>
                   </Space>
-                  {r.reason && <div style={{ color: r.action === 'revoke' ? '#cf1322' : '#666', marginTop: 2 }}>原因：{r.reason}</div>}
+                  {r.reason && <div style={{ color: r.action === 'revoke' ? '#cf1322' : '#666', marginTop: 2 }}>{r.action === 'revoke' ? '原因：' : ''}{r.reason}</div>}
                 </div>
               ),
             }))}

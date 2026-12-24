@@ -7,6 +7,7 @@
  *
  * 口径（和工作台一致，别另起一套）：
  *  - 业绩 = 本周「确认到账」的订单（dealWonSql，按 orders.deal_confirmed_at 落在哪一周），金额是 orders.total_amount（不含 PPN 的货款）。
+ *    客户先付了私账 / 人民币的一样算（20261224）；以后对公的钱到了不改 deal_confirmed_at，所以不会在后面某一周再算一次。
  *  - 毛利 = 报价明细算出来的货物毛利（includes/costing.php，运费不算利润）−「我方承担」的运费。
  *    只把【真的有成本】的单算进毛利合计：
  *      · 有行没填成本 → 「未填成本」
@@ -83,6 +84,7 @@ function handle_weeklyReport(PDO $pdo, array $input, array $user): void
     // ---------- 1. 本周到账订单 ----------
     $st = $pdo->prepare("
         SELECT o.id, o.no, o.quote_id, o.customer_id, o.currency, o.total_amount, o.deal_confirmed_at,
+               o.deal_pay_via AS pay_via, o.corp_state,
                q.inquiry_id, q.freight_mode, q.freight_amount,
                c.code AS customer_code, COALESCE(NULLIF(c.short_name, ''), c.name) AS customer_name,
                cu.name AS customer_owner, {$ownerSql} AS owner,
@@ -290,6 +292,7 @@ function handle_weeklyReport(PDO $pdo, array $input, array $user): void
         'lead_todo_total' => $leadTodoTotal,
         'pending' => $pending,
         'pending_total' => $pendingTotal,
+        'corp_todo' => dealCorpTodo($pdo, $user),   // 要催对公、开税票的（全部，不只本周）
         'other' => $other,
     ]]);
 }
