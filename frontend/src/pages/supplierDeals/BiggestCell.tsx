@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { Tag, Tooltip } from 'antd'
 import { Deal, md, rp, tiao } from './shared'
 
@@ -16,6 +17,12 @@ export function DealTags({ d }: { d: Deal }) {
 export default function BiggestCell({ d, mainGoods, onOpen, withAmount }: { d: Deal | null; mainGoods: string; onOpen: (inquiryId: number) => void; withAmount?: boolean }) {
   if (!d) return <span className="muted">-</span>
   const no = d.quote_no || d.source_no
+  const bits = [
+    md(d.date),
+    d.pays.length > 1 && `分 ${d.pays.length} 次付`,
+    no && (d.inquiry_id ? <a onClick={(e) => { e.stopPropagation(); onOpen(d.inquiry_id!) }}>{no}</a> : no),
+    d.customer,
+  ].filter(Boolean)
   return (
     <div>
       <div className="big-goods">
@@ -24,10 +31,7 @@ export default function BiggestCell({ d, mainGoods, onOpen, withAmount }: { d: D
       </div>
       <div className="muted small">
         <DealTags d={d} />
-        {md(d.date)}
-        {d.pays.length > 1 && ` · 分 ${d.pays.length} 次付`}
-        {no && <> · {d.inquiry_id ? <a onClick={(e) => { e.stopPropagation(); onOpen(d.inquiry_id!) }}>{no}</a> : no}</>}
-        {d.customer && ` · ${d.customer}`}
+        {bits.map((x, i) => <Fragment key={i}><span style={{ whiteSpace: 'nowrap' }}>{x}{i < bits.length - 1 && ' ·'}</span>{' '}</Fragment>)}
       </div>
     </div>
   )

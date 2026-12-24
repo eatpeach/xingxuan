@@ -254,7 +254,7 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
             key="branch"
             size="small"
             value={getBranchScope()}
-            style={{ width: 132 }}
+            style={{ width: 132, padding: 0 }}   // padding 0：ProLayout 给顶栏每一项加 6px 上下内边距，会把下拉框压扁一半
             popupMatchSelectWidth={false}
             options={[{ value: 0, label: '全部分公司' }, ...getBranches().map((b) => ({ value: b.id, label: b.name }))]}
             onChange={(v) => { setBranchScope(Number(v)); window.location.reload() }}

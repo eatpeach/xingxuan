@@ -729,6 +729,7 @@ function _sdAddLine(PDO $pdo, int $payeeId, array $l, ?int $quoteId, ?int $payme
  * 比两种：单独一行；同一张报价单里同一家供应商的合计。只有唯一一张单对得上才自动填，对上几张的留给人看。
  * 小金额的整数很容易凑巧相等，所以还要看供应商：付款公司对到系统里 A 家，就只看 A 家的行，和记在「什么都能找」那家 / 没写供应商的行；
  * 没对到系统供应商的，只看后面这两种。已经有付款对上的货不再对第二笔（多付了一次、或者凑巧一样，都要人来看）。
+ * 钱付出去的时候商机都还没建，不是这一单。30 万、125 万这种很整的数跟谁都容易凑巧，只有那一行写明是这家供应商的才认。
  */
 function _sdAutoLink(PDO $pdo, array $ids, string $batch = ''): int
 {
@@ -748,8 +749,9 @@ function _sdAutoLink(PDO $pdo, array $ids, string $batch = ''): int
         if (!$pays) continue;
         $dates = array_map(fn ($m) => substr((string) $m['paid_at'], 0, 10), $pays);
         $st = $pdo->prepare("SELECT ci.quote_id, ci.product_name, ci.spec, ci.unit, ci.qty, ci.cost_price, ci.sell_price, q.no AS quote_no, q.tax_rate, c.branch_id,
-                COALESCE(o.deal_confirmed_at, o.created_at) AS at, sq.supplier_id
+                COALESCE(o.deal_confirmed_at, o.created_at) AS at, COALESCE(i.created_at, q.created_at) AS asked_at, sq.supplier_id
             FROM customer_quote_items ci JOIN customer_quotes q ON q.id = ci.quote_id JOIN orders o ON o.quote_id = q.id LEFT JOIN customers c ON c.id = o.customer_id
+            LEFT JOIN inquiries i ON i.id = q.inquiry_id
             LEFT JOIN supplier_quote_items si ON si.id = ci.source_supplier_quote_item_id LEFT JOIN supplier_quotes sq ON sq.id = si.quote_id
             WHERE COALESCE(NULLIF(q.currency, ''), 'IDR') = 'IDR' AND o.status != 'cancelled' AND ci.cost_price > 0
               AND date(COALESCE(o.deal_confirmed_at, o.created_at)) BETWEEN ? AND ?");
@@ -757,7 +759,7 @@ function _sdAutoLink(PDO $pdo, array $ids, string $batch = ''): int
         $cand = $grp = [];
         foreach ($st->fetchAll() as $l) {
             $one = ['sid' => (int) ($l['supplier_id'] ?? 0), 'quote_id' => (int) $l['quote_id'], 'quote_no' => (string) $l['quote_no'], 'branch' => (int) ($l['branch_id'] ?? 0) ?: BRANCH_HQ,
-                'at' => substr((string) $l['at'], 0, 10), 'cost' => (float) $l['cost_price'] * (float) $l['qty'], 'rate' => (float) $l['tax_rate'] > 0 ? (float) $l['tax_rate'] : 0.11, 'lines' => [$l],
+                'at' => substr((string) $l['at'], 0, 10), 'asked' => strtotime(substr((string) $l['asked_at'], 0, 10) . ' -2 days'), 'cost' => (float) $l['cost_price'] * (float) $l['qty'], 'rate' => (float) $l['tax_rate'] > 0 ? (float) $l['tax_rate'] : 0.11, 'lines' => [$l],
                 'real' => abs((float) $l['cost_price'] - (float) $l['sell_price']) > 0.005];
             $cand[] = $one;
             $k = $one['quote_id'] . '|' . $one['sid'];
@@ -771,10 +773,13 @@ function _sdAutoLink(PDO $pdo, array $ids, string $batch = ''): int
             $a = (float) $m['amount'];
             $day = strtotime(substr((string) $m['paid_at'], 0, 10));
             $mine = (int) ($m['supplier_id'] ?? 0);
+            $round = strlen(rtrim((string) (int) round($a), '0')) <= 3;
             $hit = [];
             foreach ($cand as $x) {
                 if ($x['sid'] !== 0 && $x['sid'] !== $agentId && $x['sid'] !== $mine) continue;
-                if (!$x['real'] && (!$mine || $x['sid'] !== $mine)) continue;   // 成本 = 售价：要写明就是这家的，付款又一盾不差，才信
+                $named = $mine && $x['sid'] === $mine;
+                if (!$named && (!$x['real'] || $round)) continue;   // 成本 = 售价、金额太整：要写明就是这家的，付款又一盾不差，才信
+                if ($day < $x['asked']) continue;
                 $dd = round(($day - strtotime($x['at'])) / 86400);   // 付款比成交晚几天
                 if ($dd < -12 || $dd > 20) continue;
                 if (abs($x['cost'] * (1 + $x['rate']) - $a) > 5 && abs($x['cost'] - $a) > 5) continue;

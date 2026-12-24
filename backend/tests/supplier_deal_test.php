@@ -55,7 +55,8 @@ $pdo->exec("INSERT INTO users (id, username, password_hash, name, role, branch_i
 $pdo->exec("INSERT INTO suppliers (id, code, name, category) VALUES
     (11, '9911', '编的钢厂', '钢材、方管'), (12, '9912', '物资供应-某总', '全部'), (13, '9913', '编的瓷砖', '瓷砖'), (15, '9915', '编的管道', '管道')");
 $pdo->exec("INSERT INTO customers (id, code, name, short_name, branch_id) VALUES (1, '10991', '甲客户公司', '甲总', 1), (2, '10992', '乙客户公司', '乙总', 2)");
-$pdo->exec("INSERT INTO inquiries (id, no, customer_id) VALUES (1,'XQ1',1), (2,'XQ2',1), (3,'XQ3',2), (4,'XQ4',1), (5,'XQ5',1), (6,'XQ6',1), (7,'XQ7',1), (8,'XQ8',1)");
+$pdo->exec("INSERT INTO inquiries (id, no, customer_id, created_at) VALUES (1,'XQ1',1,'2026-08-20'), (2,'XQ2',1,'2026-10-01'), (3,'XQ3',2,'2026-10-02'), (4,'XQ4',1,'2026-10-03'), (5,'XQ5',1,'2026-11-01'),
+    (6,'XQ6',1,'2026-11-01'), (7,'XQ7',1,'2026-11-01'), (8,'XQ8',1,'2026-11-18'), (9,'XQ9',1,'2026-12-08 09:00:00'), (10,'XQ10',1,'2026-12-08 09:00:00')");
 $pdo->exec("INSERT INTO dispatches (id, inquiry_id, supplier_id, token) VALUES (1,1,11,'t1'), (2,1,12,'t2'), (3,1,13,'t3'), (4,1,15,'t4')");
 $pdo->exec("INSERT INTO supplier_quotes (id, no, dispatch_id, supplier_id, inquiry_id) VALUES (1,'SQ1',1,11,1), (2,'SQ2',2,12,1), (3,'SQ3',3,13,1), (4,'SQ4',4,15,1)");
 $pdo->exec("INSERT INTO supplier_quote_items (id, quote_id, inquiry_item_id) VALUES (1,1,1), (2,2,1), (3,3,1), (4,4,1)");
@@ -79,6 +80,9 @@ $quote(5, 'BJ5', 1, '2026-11-02 10:00:00', [['手套', '线', '双', 100, 5555, 
 $quote(6, 'BJ6', 1, '2026-11-03 10:00:00', [['口罩', 'N95', '个', 100, 5555, 6200, 2]]);
 $quote(8, 'BJ8', 1, '2026-11-20 10:00:00', [['角钢', '50x50', '根', 30, 210000, 230000, 1], ['槽钢', '100', '根', 12, 640000, 700000, 1]]);
 $quote(7, 'BJ7', 1, '2026-11-05 10:00:00', [['安全帽', 'ABS 白色', '个', 10, 25000, 25000, 2], ['PPR 管', '25', '根', 40, 31000, 31000, 4]]);
+// 9：付款比建商机还早的不算；10：很整的数，只认写明是这家的
+$quote(9, 'BJ9', 1, '2026-12-10 10:00:00', [['护目镜', '透明', '副', 100, 7777, 9000, 2]]);
+$quote(10, 'BJ10', 1, '2026-12-10 10:00:00', [['雨衣', '', '件', 10, 30000, 50000, 2], ['扁钢', '30x3', '根', 10, 52000, 60000, 1]]);
 $watch = ['customer_quotes', 'customer_quote_items', 'orders', 'payments', 'supplier_quotes', 'supplier_quote_items', 'suppliers', 'customers', 'inquiries', 'commissions'];
 $snap = fn () => md5(json_encode(array_map(fn ($t) => $pdo->query("SELECT * FROM {$t} ORDER BY id")->fetchAll(), $watch)));
 $before = $snap();
@@ -172,6 +176,12 @@ $pump = $pdo->query("SELECT quote_no, branch_id FROM supplier_payments WHERE amo
 $ok('不收税的（正好等于成本）也认；对到三宝垄客户的单就算三宝垄', $pump && $pump['quote_no'] === 'SMBJ3' && (int) $pump['branch_id'] === 2, $pump);
 $call('handle_importSupplierPayments', ['rows' => [$R('PIPA CONTOH', '2026-09-03 12:00:00', 111000000)]]);
 $ok('金额对得上、但那一行写明是别家供应商的：不填', $pdo->query("SELECT m.quote_no FROM supplier_payments m JOIN supplier_payees p ON p.id = m.payee_id WHERE p.name = 'PIPA CONTOH'")->fetchColumn() === '');
+$call('handle_importSupplierPayments', ['rows' => [$R('SAFETY CONTOH', '2026-12-04 10:00:00', 863247), $R('SAFETY CONTOH', '2026-12-09 10:00:00', 863247),
+    $R('SAFETY CONTOH', '2026-12-11 10:00:00', 300000), $R('KABEL CONTOH DUA', '2026-12-11 10:00:00', 520000)]]);
+$q9 = $pdo->query("SELECT quote_no FROM supplier_payments WHERE amount = 863247 ORDER BY paid_at")->fetchAll(PDO::FETCH_COLUMN);
+$ok('钱付出去的时候商机还没建：不是这一单；建了以后付的才对上', $q9 === ['', 'BJ9'], $q9);
+$ok('30 万这种很整的数：没写明是这家供应商的，不填', $pdo->query("SELECT quote_no FROM supplier_payments WHERE amount = 300000")->fetchColumn() === '');
+$ok('数字也整，但那一行写明就是这家的：填', $pdo->query("SELECT quote_no FROM supplier_payments WHERE amount = 520000")->fetchColumn() === 'BJ10');
 $sm = $call('handle_supplierDeals', [], 401, 2);
 $ok('切到三宝垄：只剩水泵那一单', count($sm['rows'] ?? []) === 1 && $near($sm['total'], 12360000), $sm['rows'] ?? $sm);
 

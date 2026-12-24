@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom'
 import dayjs, { Dayjs } from 'dayjs'
 import { api } from '../api'
 import { getThemeColor } from '../theme'
+import { branchName, getBranchScope } from '../utils/branch'
 import BiggestCell from './supplierDeals/BiggestCell'
 import DealDrawer from './supplierDeals/DealDrawer'
 import ImportModal from './supplierDeals/ImportModal'
@@ -58,6 +59,11 @@ export default function SupplierDealsPage() {
   useEffect(() => { if (canEdit) api.get('listSupplierPayees').then((r: any) => setKinds(r.kinds || {})).catch(() => {}) }, [canEdit])
   // 页面上写实际有数据的日期：选了「今年」但流水从 8 月才开始，就写 8 月开始
   const covered = { from: data?.data_from && data.data_from > range.from ? data.data_from : range.from, to: data?.data_to && data.data_to < range.to ? data.data_to : range.to }
+  const scope = getBranchScope()
+  const notes = [
+    data?.data_from && preset === 'year' && data.data_from > `${dayjs().year()}-01-01` ? `今年的数字从 ${md(data.data_from)} 开始，之前的流水还没导。` : '',
+    scope ? `现在只看「${branchName(scope)}」的，要看全公司，把右上角切到「全部分公司」。` : '',
+  ].filter(Boolean)
   const openInquiry = (id: number) => nav('/admin/inquiries', { state: { openInquiryId: id } })
 
   const all = data?.rows || []
@@ -154,9 +160,9 @@ export default function SupplierDealsPage() {
             onRow={(r) => ({ onClick: () => setOpen(r.key), className: 'row-link' })}
             columns={[
               { title: '', width: 48, align: 'center', render: (_, r) => <span className="muted">{rank.get(r.key)}</span> },
-              { title: '供应商', width: 250, render: (_, r) => nameCell(r) },
+              { title: '供应商', width: 236, render: (_, r) => nameCell(r) },
               { title: '品类', width: 92, render: (_, r) => r.category || <span className="muted">-</span> },
-              { title: '成交额', width: 160, sorter: (a, b) => a.amount - b.amount, render: (_, r) => (
+              { title: '成交额', width: 148, sorter: (a, b) => a.amount - b.amount, render: (_, r) => (
                 <Tooltip title={<>{rp(r.amount)}{r.refund > 0 && <div>已扣退回来的 {tiao(r.refund)}</div>}{r.factory_amount > 0 && <div>其中客户直接付工厂 {tiao(r.factory_amount)}</div>}</>}>
                   <div>
                     <span className="amt">{tiao(r.amount)}</span> <span className="muted small">{pct(r.share)}</span>
@@ -165,9 +171,9 @@ export default function SupplierDealsPage() {
                 </Tooltip>
               ) },
               { title: '最大的一单', render: (_, r) => <BiggestCell d={r.biggest} mainGoods={r.main_goods} onOpen={openInquiry} /> },
-              { title: '最大一单金额', width: 126, align: 'right', sorter: (a, b) => (a.biggest?.amount || 0) - (b.biggest?.amount || 0), render: (_, r) => (r.biggest ? <Tooltip title={rp(r.biggest.amount)}><span className="amt">{tiao(r.biggest.amount)}</span></Tooltip> : '-') },
-              { title: '付款', width: 74, sorter: (a, b) => a.pay_count - b.pay_count, render: (_, r) => `${r.pay_count} 笔` },
-              { title: '最近一次', width: 96, sorter: (a, b) => a.last_date.localeCompare(b.last_date), render: (_, r) => md(r.last_date) },
+              { title: '最大一单金额', width: 122, align: 'right', sorter: (a, b) => (a.biggest?.amount || 0) - (b.biggest?.amount || 0), render: (_, r) => (r.biggest ? <Tooltip title={rp(r.biggest.amount)}><span className="amt">{tiao(r.biggest.amount)}</span></Tooltip> : '-') },
+              { title: '付款', width: 70, sorter: (a, b) => a.pay_count - b.pay_count, render: (_, r) => `${r.pay_count} 笔` },
+              { title: '最近一次', width: 90, sorter: (a, b) => a.last_date.localeCompare(b.last_date), render: (_, r) => md(r.last_date) },
             ]}
           />
         </Card>
@@ -192,9 +198,7 @@ export default function SupplierDealsPage() {
               ? <Card><Empty description="还没有数据，先导入银行流水">{data.can_edit && <Button type="primary" onClick={() => setImporting(true)}>导入流水</Button>}</Empty></Card>
               : (
                 <>
-                  {data?.data_from && preset === 'year' && data.data_from > `${dayjs().year()}-01-01` && tab === 'deals' && (
-                    <Alert type="info" showIcon style={{ marginBottom: 12 }} message={`今年的数字从 ${md(data.data_from)} 开始，之前的流水还没导。`} />
-                  )}
+                  {tab === 'deals' && notes.length > 0 && <Alert type="info" showIcon style={{ marginBottom: 12 }} message={notes.map((n) => <div key={n}>{n}</div>)} />}
                   <Tabs activeKey={tab} onChange={setTab} items={[
                     { key: 'deals', label: '每家供应商', children: deals },
                     { key: 'price', label: '查历史价', children: <PriceHistory onOpenInquiry={openInquiry} /> },

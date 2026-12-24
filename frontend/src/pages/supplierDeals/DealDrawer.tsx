@@ -7,7 +7,11 @@ import { DealTags } from './BiggestCell'
 import PayeeForm from './PayeeForm'
 import { Deal, Pay, Payee, md, num, rp, tiao } from './shared'
 
-const notes = (d: Deal) => [...new Set(d.pays.map((x) => x.note).filter(Boolean))].join('；')
+/** 几笔付款的备注合在一起；「退回来的」这几个字金额上已经看得出来，有别的说明就不再重复 */
+const notes = (d: Deal) => {
+  const all = [...new Set(d.pays.map((x) => x.note).filter(Boolean))]
+  return (all.length > 1 ? all.filter((x) => x !== '退回来的') : all).join('；')
+}
 
 /** 点进一家供应商：每月多少、每一单、买过的货和价格变化 */
 export default function DealDrawer({ dealKey, range, covered, kinds, agentLabel, onClose, onChanged, onOpenInquiry }: {
