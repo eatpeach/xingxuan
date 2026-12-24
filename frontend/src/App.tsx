@@ -14,6 +14,7 @@ import {
   VideoCameraOutlined,
   AppstoreOutlined,
   BarChartOutlined,
+  FundOutlined,
 } from '@ant-design/icons'
 import { Alert, ConfigProvider, Dropdown, Form, Input, Modal, Select, Tag, message } from 'antd'
 import { canSwitchBranch, getBranchScope, getBranches, myBranchName, saveBranchInfo, setBranchScope } from './utils/branch'
@@ -24,6 +25,7 @@ import { api } from './api'
 import LoginPage from './pages/Login'
 import CustomersPage from './pages/Customers'
 import LeadsPage from './pages/Leads'
+import SupplierDealsPage from './pages/SupplierDeals'
 import SuppliersPage from './pages/Suppliers'
 import InquiriesPage from './pages/Inquiries'
 import InquiryComparePage from './pages/InquiryCompare'
@@ -177,11 +179,11 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
   // 权限矩阵过滤菜单：admin 全量；角色未配置过默认全量
   // 菜单路径带 /admin 前缀，MODULES 存的是不带前缀的模块路径
   const pathAllowed = (path: string) => {
-    if (role === 'admin' || !perms) return true
-    const modKey = MODULES.find((m) => m.path === path.replace(/^\/admin/, ''))?.key
-    const list = perms[role]
-    if (!modKey || !Array.isArray(list)) return true
-    return list.includes(modKey)
+    if (role === 'admin') return true
+    const mod = MODULES.find((m) => m.path === path.replace(/^\/admin/, ''))
+    const list = perms?.[role]
+    if (!mod || !Array.isArray(list)) return !mod?.optIn
+    return list.includes(mod.key)
   }
 
   return (
@@ -229,6 +231,7 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
           { path: '/admin/customers', name: '客户管理', icon: <TeamOutlined /> },
           { path: '/admin/inquiries', name: '商机管理', icon: <FileSearchOutlined /> },
           { path: '/admin/suppliers', name: '供应商管理', icon: <ShopOutlined /> },
+          { path: '/admin/supplier-deals', name: '供应商成交', icon: <FundOutlined /> },
           { path: '/admin/products', name: '商品库', icon: <AppstoreOutlined /> },
           { path: '/admin/channels', name: '渠道管理', icon: <ShareAltOutlined /> },
           { path: '/admin/finance', name: '财务管理', icon: <AccountBookOutlined /> },
@@ -298,6 +301,7 @@ function AdminLayout({ themeColor }: { themeColor: string }) {
         <Route path="leads" element={<LeadsPage />} />
         <Route path="customers" element={<CustomersPage />} />
         <Route path="suppliers" element={<SuppliersPage />} />
+        <Route path="supplier-deals" element={<SupplierDealsPage />} />
         <Route path="products" element={<ProductsPage />} />
         <Route path="channels" element={<ChannelsPage />} />
         <Route path="finance" element={<FinancePage />} />

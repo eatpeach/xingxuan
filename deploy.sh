@@ -39,6 +39,10 @@ if [ -f "$TEST_DIR/backend/tests/freight_alloc_test.php" ]; then
     if [ -f "$TEST_DIR/backend/tests/cost_only_edit_test.php" ]; then
         php "$TEST_DIR/backend/tests/cost_only_edit_test.php" > "$TEST_DIR/t9.log" 2>&1 || { cat "$TEST_DIR/t9.log"; echo "  ✗ 只改成本测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
     fi
+    # 供应商成交（20261224）：金额扣退款、重复导入不重复算、最大一单取得对、默认只有管理员能看、给供应商的导出不带客户
+    if [ -f "$TEST_DIR/backend/tests/supplier_deal_test.php" ]; then
+        php "$TEST_DIR/backend/tests/supplier_deal_test.php" > "$TEST_DIR/t10.log" 2>&1 || { cat "$TEST_DIR/t10.log"; echo "  ✗ 供应商成交测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }
+    fi
     # 发票条款默认值（20261219）：交货地默认送货到客户指定地址；改默认之前开出去的发票不跟着变
     if [ -f "$TEST_DIR/backend/tests/doc_terms_test.php" ]; then
         php "$TEST_DIR/backend/tests/doc_terms_test.php" > "$TEST_DIR/t8.log" 2>&1 || { cat "$TEST_DIR/t8.log"; echo "  ✗ 发票条款测试没通过，已停止上线"; rm -rf "$TEST_DIR"; exit 1; }

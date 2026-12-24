@@ -837,9 +837,9 @@ function PermsPane() {
           (r) => r !== 'admin',
         )
         setRoles(all)
-        // 未配置的角色默认全选
+        // 未配置的角色默认全选（optIn 的除外：供应商成交全是进货价，要明确勾上才给看）
         const merged: Record<string, string[]> = {}
-        for (const r of all) merged[r] = Array.isArray(saved[r]) ? saved[r] : MODULES.map((m) => m.key)
+        for (const r of all) merged[r] = Array.isArray(saved[r]) ? saved[r] : MODULES.filter((m) => !m.optIn).map((m) => m.key)
         setPerms(merged)
       })
       .finally(() => setLoading(false))
@@ -878,7 +878,7 @@ function PermsPane() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="勾选 = 该角色可见对应模块（侧栏菜单）。管理员恒定拥有全部权限；从未保存过的角色默认全部可见。"
+        message="勾选 = 该角色可见对应模块（侧栏菜单）。管理员恒定拥有全部权限；从未保存过的角色默认全部可见，「供应商成交」除外（全是进货价，要勾上才看得到）。"
       />
       <Table
         rowKey="role"

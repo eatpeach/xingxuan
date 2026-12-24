@@ -660,6 +660,16 @@ git push
 - 🔴 进线数据是真实客户资料：只通过页面上的「导入」进库，**不要把导入文件、截图、任何一条真实进线提交进仓库**（测试里用的都是编的）。
 - 测试：`backend/tests/lead_sheet_test.php`、`frontend/tests/leadSheet.test.ts`。
 
+**13. 供应商成交（12-24）**：`handlers/supplier_deal.php`（文件头写着口径）+ `pages/SupplierDeals.tsx`、`pages/supplierDeals/*`、`utils/bankStatement.ts`，菜单「供应商成交」。
+- 用途：年底跟供应商谈条件（每家成交多少、什么品类、最大的一单是什么货），以及供应商报价时查以前买过什么价。
+- **成交额 = 银行实际付出去的钱 − 退回来的**，不是系统成本加出来的（早期的单没录真实成本，很多货记在「什么都能找」的那家供应商名下）；「客户直付工厂」的单按订单含税金额另算进来。单价一律不含税。
+- 一单 = 对到同一张报价单的几笔付款；没对上的一笔算一单，当天有一笔正好顶到银行单笔上限 2.5 亿的，当天几笔合一单；一笔付了几张单的（月结）放在 `parts` 里拆开算。按金额和日期推的单 `link_mode = guess`，页面标「待核对」。
+- 自动对单 `_sdAutoLink`：付款 = 成本 ×1.11（或正好等于成本）误差 5 盾以内，而且只有一张单对得上才填；一行货只对一笔付款。几行凑起来的金额很容易凑巧相等，**不要放宽成「任意几行相加」**。
+- 🔴 流水里有工资、税、余额：文件只在浏览器里解析，只把供应商的行发上来，不算供应商的户名只存「不算」这个标记，不存金额。改导入时守住这一条。
+- 🔴 权限和别的模块相反：默认只有管理员，其他角色要在「权限管理」里明确勾上才能看（`roles.ts` 的 `optIn` ↔ 后端 `_sdGuard`）；导入和修改只许管理员。
+- 只写自己的四张表（`supplier_payees` / `supplier_payments` / `supplier_purchase_lines` / `supplier_deal_batches`），不改订单、报价、收款、成本。户名对照和金额只在数据库里，**不要写进代码、测试、提交说明**（测试里全是编的）。
+- 测试：`backend/tests/supplier_deal_test.php`、`frontend/tests/bankStatement.test.ts`。
+
 ### F. 数据操作规范
 
 - 一律 PHP 脚本放 scripts/data-fixes/，幂等 + 无参 dry-run + --apply 真执行

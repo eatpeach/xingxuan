@@ -119,6 +119,7 @@ require_once __DIR__ . '/handlers/product_admin.php';
 require_once __DIR__ . '/handlers/payment_account.php';
 require_once __DIR__ . '/handlers/weekly_report.php';
 require_once __DIR__ . '/handlers/track.php';
+require_once __DIR__ . '/handlers/supplier_deal.php';
 
 switch ($action) {
     // ========== auth ==========
@@ -249,6 +250,18 @@ switch ($action) {
     case 'dashboardDealRanking': handle_dashboardDealRanking($pdo, $user); break;
     // 周报（20261218）：业绩 / 毛利 / 进线按周五 20:00（雅加达）截止自动统计，只读
     case 'weeklyReport':       handle_weeklyReport($pdo, $input, $user); break;
+
+    // ========== 供应商成交（20261224，默认只有管理员能看，见 supplier_deal.php）==========
+    case 'supplierDeals':          handle_supplierDeals($pdo, $input, $user); break;
+    case 'supplierDealDetail':     handle_supplierDealDetail($pdo, $input, $user); break;
+    case 'supplierPriceHistory':   handle_supplierPriceHistory($pdo, $input, $user); break;
+    case 'listSupplierPayees':     handle_listSupplierPayees($pdo, $input, $user); break;
+    case 'matchSupplierPayees':    handle_matchSupplierPayees($pdo, $input, $user); break;
+    case 'saveSupplierPayee':      handle_saveSupplierPayee($pdo, $input, $user); break;
+    case 'importSupplierPayments': handle_importSupplierPayments($pdo, $input, $user); break;
+    case 'saveSupplierPayment':    handle_saveSupplierPayment($pdo, $input, $user); break;
+    case 'undoSupplierImport':     handle_undoSupplierImport($pdo, $input, $user); break;
+    case 'exportSupplierDeals':    handle_exportSupplierDeals($pdo, $input, $user); break;
     // 客户进度页 + 发货跟踪（20261218）
     case 'getTrackInfo':          handle_getTrackInfo($pdo, $input, $user); break;
     case 'createTrackLink':       handle_createTrackLink($pdo, $input, $user); break;

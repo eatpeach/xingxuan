@@ -1643,6 +1643,77 @@ class Database
             FOREIGN KEY (shipment_id) REFERENCES shipments(id) ON DELETE CASCADE
         )");
         $pdo->exec("CREATE INDEX IF NOT EXISTS idx_shipment_events_sid ON shipment_events(shipment_id)");
+
+        // 20261224：供应商成交，见 handlers/supplier_deal.php。回滚：忽略这四张表即可，不碰任何已有数据
+        // 收款公司（银行流水里的户名）对照：是不是供应商、对应系统里哪家、主要买什么
+        $pdo->exec("CREATE TABLE IF NOT EXISTS supplier_payees (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            norm TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL DEFAULT 'supplier',
+            supplier_id INTEGER,
+            title TEXT DEFAULT '',
+            category TEXT DEFAULT '',
+            main_goods TEXT DEFAULT '',
+            via_agent INTEGER DEFAULT 0,
+            settle TEXT DEFAULT '',
+            rebate TEXT DEFAULT '',
+            terms TEXT DEFAULT '',
+            remark TEXT DEFAULT '',
+            created_by INTEGER,
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            updated_at TEXT DEFAULT (datetime('now','localtime'))
+        )");
+        // 付给供应商的每一笔（负数 = 供应商退回来的）
+        $pdo->exec("CREATE TABLE IF NOT EXISTS supplier_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            payee_id INTEGER NOT NULL,
+            paid_at TEXT NOT NULL,
+            amount REAL NOT NULL,
+            row_key TEXT NOT NULL UNIQUE,
+            quote_id INTEGER,
+            quote_no TEXT DEFAULT '',
+            deal_no TEXT DEFAULT '',
+            goods TEXT DEFAULT '',
+            parts TEXT DEFAULT '',
+            link_mode TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            branch_id INTEGER DEFAULT 1,
+            batch_no TEXT DEFAULT '',
+            created_by INTEGER,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        )");
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_supplier_payments_payee ON supplier_payments(payee_id, paid_at)");
+        // 买过的货（查历史价用）：按付款推出来的老单、供应商自己商城里的订单。单价不含税
+        $pdo->exec("CREATE TABLE IF NOT EXISTS supplier_purchase_lines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            payee_id INTEGER NOT NULL,
+            payment_id INTEGER,
+            quote_id INTEGER,
+            bought_at TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            spec TEXT DEFAULT '',
+            unit TEXT DEFAULT '',
+            qty REAL DEFAULT 0,
+            unit_price REAL DEFAULT 0,
+            source TEXT DEFAULT '',
+            source_no TEXT DEFAULT '',
+            line_key TEXT NOT NULL UNIQUE,
+            batch_no TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        )");
+        $pdo->exec("CREATE INDEX IF NOT EXISTS idx_supplier_purchase_lines_payee ON supplier_purchase_lines(payee_id, bought_at)");
+        // 每次导入的记录：流水是哪天到哪天的（用来提醒中间缺了哪几天）、写进来几笔
+        $pdo->exec("CREATE TABLE IF NOT EXISTS supplier_deal_batches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_no TEXT NOT NULL UNIQUE,
+            date_from TEXT DEFAULT '',
+            date_to TEXT DEFAULT '',
+            inserted INTEGER DEFAULT 0,
+            duplicated INTEGER DEFAULT 0,
+            created_by INTEGER,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        )");
     }
 
     private function seed(): void
