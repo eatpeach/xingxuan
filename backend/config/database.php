@@ -1640,6 +1640,9 @@ class Database
             updated_at TEXT DEFAULT (datetime('now','localtime'))
         )");
         $pdo->exec("CREATE INDEX IF NOT EXISTS idx_shipments_inquiry ON shipments(inquiry_id)");
+        // 20261225：live_map = 1 表示跟单点了「让客户直接看到司机位置」（客户页嵌拉拉木的实时地图）。默认 0，以前的单不变
+        $shCols = array_column($pdo->query("PRAGMA table_info(shipments)")->fetchAll(), 'name');
+        if (!in_array('live_map', $shCols, true)) $pdo->exec("ALTER TABLE shipments ADD COLUMN live_map INTEGER DEFAULT 0");
         $pdo->exec("CREATE TABLE IF NOT EXISTS shipment_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             shipment_id INTEGER NOT NULL,

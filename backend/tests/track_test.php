@@ -8,6 +8,7 @@
  *   三、防止客户找到供应商：离第一次定位 3 公里以内客户看不到位置；到了就不再给位置
  *   四、司机只能往前点进度，没车牌不能出发；签收只能在出发以后，签过不能再签
  *   五、整个功能不改报价、订单、收款的任何数据；分公司隔离照样拦
+ *   六、拉拉木的实时地图（20261225）：默认不给客户，跟单点了才给，而且只在「运输中」给；只认 share.lalamove.com
  *
  * 在临时数据库上跑，不碰正式数据。
  */
@@ -152,6 +153,56 @@ $p = $call('handle_publicTrack', ['token' => $tok]);
 $ok('全部签收：最后一步完成', ($p['data']['steps']['signed'] ?? '') === 'done');
 $in = $call('handle_getTrackInfo', ['inquiry_id' => 1]);
 $ok('后台能看到全部（含内部说明、货拉拉链接）', str_contains(json_encode($in, JSON_UNESCAPED_UNICODE), 'Cikarang') && ($in['data']['shipments'][0]['lalamove_url'] ?? '') !== '');
+
+echo "五之二、拉拉木的实时地图：点了才给客户看\n";
+$llm = 'https://share.lalamove.com/?ID000000000000000&lang=id_ID&sign=abc123&source=android';
+$ok('从一整段分享文字里取出链接', _trackLalamoveUrl("Lacak pesanan saya: {$llm} , terima kasih") === $llm);
+$ok('没有斜杠的写法也认', _trackLalamoveUrl('https://share.lalamove.com?ID000&sign=a') === 'https://share.lalamove.com/?ID000&sign=a');
+foreach (['https://share.lalamove.com.evil.example/?ID1&sign=a', 'https://lalamove.com/?ID1', 'https://evil.example/?u=share.lalamove.com', 'javascript:alert(1)', ''] as $bad) {
+    $ok('不认：' . ($bad ?: '（空）'), _trackLalamoveUrl($bad) === '');
+}
+$views = fn () => (int) $pdo->query("SELECT view_count FROM track_links WHERE inquiry_id = 1")->fetchColumn();
+/** 客户页上某一车的数据 */
+$cust = function (int $id) use ($call, $tok) {
+    foreach ($call('handle_publicTrack', ['token' => $tok])['data']['shipments'] ?? [] as $x) if ((int) $x['id'] === $id) return $x;
+    return [];
+};
+$l = $call('handle_saveShipment', ['inquiry_id' => 1, 'title' => '拉拉木一车', 'lalamove_url' => "Halo, ini link pelacakan:\n{$llm}\nTerima kasih"]);
+$lid = (int) ($l['id'] ?? 0);
+$ok('整段话贴进来，只存里面那条链接', $pdo->query("SELECT lalamove_url FROM shipments WHERE id = {$lid}")->fetchColumn() === $llm);
+$info = fn (int $id) => array_values(array_filter($call('handle_getTrackInfo', ['inquiry_id' => 1])['data']['shipments'] ?? [], fn ($x) => (int) $x['id'] === $id))[0] ?? [];
+$ok('后台：可以开，但现在客户还看不到', ($info($lid)['can_live_map'] ?? null) === true && ($info($lid)['customer_sees_live_map'] ?? null) === false);
+$call('handle_updateShipmentStatus', ['shipment_id' => $lid, 'status' => 'departed']);
+$ok('没点「让客户直接看到」：就算在路上，客户也拿不到拉拉木链接', ($cust($lid)['live_map'] ?? null) === '' && !str_contains(json_encode($cust($lid)), 'lalamove'));
+$call('handle_updateShipmentStatus', ['shipment_id' => $lid, 'status' => 'preparing']);
+$r = $call('handle_setShipmentLiveMap', ['shipment_id' => $lid, 'on' => 1]);
+$ok('点了以后：进度自动到「运输中」，客户拿到地图', !empty($r['success']) && ($cust($lid)['status'] ?? '') === 'departed' && ($cust($lid)['live_map'] ?? '') === $llm, json_encode($cust($lid)));
+$ok('时间线里记了一条「运输中」，客户看得到', count(array_filter($cust($lid)['events'] ?? [], fn ($e) => $e['status'] === 'departed')) === 2);
+$ok('给客户的数据里没有发车点、取货地址字段', !preg_match('/origin|pickup|lalamove_url/i', json_encode($cust($lid))));
+$ok('后台标「客户能直接看到」', ($info($lid)['customer_sees_live_map'] ?? null) === true);
+$ltok = (string) $pdo->query("SELECT token FROM shipments WHERE id = {$lid}")->fetchColumn();
+$ok('司机链接里还是没有拉拉木链接', !str_contains(json_encode($call('handle_publicDriverGet', ['token' => $ltok])['data'] ?? []), 'lalamove'));
+$call('handle_setShipmentLiveMap', ['shipment_id' => $lid, 'on' => 0]);
+$ok('点「收回」后客户拿不到了，进度不动', ($cust($lid)['live_map'] ?? null) === '' && ($cust($lid)['status'] ?? '') === 'departed');
+$call('handle_setShipmentLiveMap', ['shipment_id' => $lid, 'on' => 1]);
+$n = count($cust($lid)['events'] ?? []);
+$ok('本来就在「运输中」的，再开不会多记一条进度', $n === count(array_filter($info($lid)['events'], fn ($e) => $e['visible'])) && count(array_filter($cust($lid)['events'], fn ($e) => $e['status'] === 'departed')) === 2);
+$call('handle_saveShipment', ['shipment_id' => $lid, 'title' => '拉拉木一车', 'lalamove_url' => $llm, 'plate_no' => 'b 9 x']);
+$ok('改别的内容，不会把地图关掉', ($cust($lid)['live_map'] ?? '') === $llm);
+$call('handle_saveShipment', ['shipment_id' => $lid, 'title' => '拉拉木一车', 'lalamove_url' => 'https://other-courier.example/track/1']);
+$ok('链接换成别家的：客户页不嵌，地图自动关', ($cust($lid)['live_map'] ?? null) === '' && (int) $pdo->query("SELECT live_map FROM shipments WHERE id = {$lid}")->fetchColumn() === 0);
+$ok('不是拉拉木的链接开不了', empty($call('handle_setShipmentLiveMap', ['shipment_id' => $lid, 'on' => 1])['success']));
+$call('handle_saveShipment', ['shipment_id' => $lid, 'title' => '拉拉木一车', 'lalamove_url' => $llm]);
+$ok('换回来也要重新点才给客户看', ($cust($lid)['live_map'] ?? null) === '');
+$call('handle_setShipmentLiveMap', ['shipment_id' => $lid, 'on' => 1]);
+$call('handle_updateShipmentStatus', ['shipment_id' => $lid, 'status' => 'arrived']);
+$ok('到了以后客户就拿不到了，也不能再开', ($cust($lid)['live_map'] ?? null) === '' && empty($call('handle_setShipmentLiveMap', ['shipment_id' => $lid, 'on' => 1])['success']));
+$ok('三宝垄销售动不了雅加达的这车', empty($call('handle_setShipmentLiveMap', ['shipment_id' => $lid, 'on' => 0], 403)['success']));
+$v0 = $views();
+$call('handle_publicTrack', ['token' => $tok, 'poll' => 1]);
+$ok('页面自己刷新不算「客户打开过」', $views() === $v0);
+$call('handle_publicTrack', ['token' => $tok]);
+$ok('真的打开才算一次', $views() === $v0 + 1);
 
 echo "六、换链接、分公司、不碰钱\n";
 $new = (string) ($call('handle_createTrackLink', ['inquiry_id' => 1, 'reset' => 1])['token'] ?? '');

@@ -13,11 +13,19 @@
  *   1. 客户看不到：成本、毛利、供应商、内部备注、收款账户、税号。报价单只有「已发送」后才显示价格，草稿不显示。
  *      价格的算法和报价单 PDF 同一个口径（_quoteCustomerLine）。
  *   2. 防止客户找到供应商：司机离开第一次定位的地方 3 公里以后，客户才看得到位置；到了 / 签收了就不再给位置。
- *      货拉拉链接、装货照片（发车前拍的）只给自己人看。司机电话默认不给客户，后台勾了才给。
+ *      拉拉木（货拉拉 / Lalamove）链接、装货照片（发车前拍的）默认只给自己人看。司机电话默认不给客户，后台勾了才给。
+ *      例外（20261225）：跟单点了「让客户直接看到司机位置」（shipments.live_map = 1），这一车在「运输中」的时候，
+ *      客户页直接嵌拉拉木的实时地图。地图上有取货点的图标，所以要人点了才开，默认不开；页面只露出地图那一块，
+ *      取货点名字、发货人名字不露出来（见 TrackPage.tsx 的 LiveMap）。链接本身会到客户的浏览器里，懂技术的人翻得到。
  *   3. 付款状态只读「确认到账」（orders.deal_confirmed_at），这个功能不改报价、订单、收款的任何数据。
  *   4. 不连企业微信。发给客户 / 司机的话术只是复制，由人自己发。
  *
  * 已知限制：司机手机锁屏或切到别的 App，浏览器就不再上报位置，客户看到的是「最后更新时间」。
+ *
+ * 为什么是嵌拉拉木的页面，不是服务器去读位置（20261225 查过）：拉拉木的位置接口要带它网页自己算的签名和浏览器指纹，
+ * 服务器直接去读会被拒（Gateway signature error），这是它防爬虫的措施，不要去破解。分享链接本来就是给收货人看的，
+ * 嵌进来就是它自己的页面在客户手机上跑，位置是实时的。想要「只拿司机坐标、连取货点图标都不出现」，要走拉拉木的
+ * 官方接口（开发者账号 + 用接口下单）。
  */
 
 const TRACK_HIDE_LOCATION_KM = 3.0;
@@ -39,6 +47,16 @@ function _trackDistanceKm(?float $lat1, ?float $lng1, ?float $lat2, ?float $lng2
     $dLng = deg2rad($lng2 - $lng1);
     $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLng / 2) ** 2;
     return $r * 2 * atan2(sqrt($a), sqrt(1 - $a));
+}
+
+/**
+ * 从贴进来的文字里取出拉拉木（Lalamove）的分享链接，取不到返回 ''。App 里点「分享」复制出来的常常是一整段话，不用人自己挑。
+ * 只认 share.lalamove.com 这一个域名：客户进度页会把它放进内嵌框，别的网址一律不许进。
+ */
+function _trackLalamoveUrl(string $text): string
+{
+    if (!preg_match('#https?://share\.lalamove\.com(/?\?[A-Za-z0-9._~%=&+,:@!*\-]+)#i', $text, $m)) return '';
+    return 'https://share.lalamove.com/' . ltrim(rtrim($m[1], '.,:!*'), '/');
 }
 
 function _trackStatusRank(string $s): int
@@ -107,6 +125,8 @@ function handle_getTrackInfo(PDO $pdo, array $input, array $user): void
     foreach ($ships as &$s) {
         $s['events'] = $ev[(int) $s['id']] ?? [];
         $s['customer_sees_location'] = _trackCustomerSeesLocation($s);
+        $s['can_live_map'] = _trackLalamoveUrl((string) $s['lalamove_url']) !== '' && in_array($s['status'], ['preparing', 'loaded', 'departed'], true);
+        $s['customer_sees_live_map'] = _trackCustomerLiveMap($s) !== '';
     }
     unset($s);
     $st = $pdo->prepare("SELECT delivery_receiver, delivery_expected_at FROM inquiries WHERE id = ?");
@@ -151,7 +171,11 @@ function handle_saveShipment(PDO $pdo, array $input, array $user): void
         'eta_text' => _trackStr($input['eta_text'] ?? '', 60),
         'show_driver_phone' => !empty($input['show_driver_phone']) ? 1 : 0,
     ];
-    if ($f['lalamove_url'] !== '' && !preg_match('#^https?://#i', $f['lalamove_url'])) jsonError('货拉拉链接要以 http 开头');
+    // 从 App 里复制出来的是一整段话也行，只留里面那条链接
+    $llm = _trackLalamoveUrl((string) ($input['lalamove_url'] ?? ''));
+    if ($llm !== '') $f['lalamove_url'] = _trackStr($llm, 500);
+    if ($f['lalamove_url'] !== '' && !preg_match('#^https?://#i', $f['lalamove_url'])) jsonError('拉拉木（货拉拉）链接要以 http 开头');
+    if ($llm === '') $f['live_map'] = 0;   // 链接删掉 / 换成别家的，客户页就不能再嵌地图
     if ($sid) {
         $s = _trackLoadShipment($pdo, $sid);
         $sets = implode(', ', array_map(fn ($k) => "{$k} = ?", array_keys($f)));
@@ -205,6 +229,28 @@ function handle_updateShipmentStatus(PDO $pdo, array $input, array $user): void
     jsonOk([]);
 }
 
+/**
+ * 让客户在进度链接里直接看到拉拉木的实时地图（on = 1），或者收回（on = 0）。
+ * 客户只有在「运输中」才看得到位置，所以打开的同时把进度推到「运输中」，不用再点一次。
+ */
+function handle_setShipmentLiveMap(PDO $pdo, array $input, array $user): void
+{
+    $s = _trackLoadShipment($pdo, (int) ($input['shipment_id'] ?? 0));
+    $on = !empty($input['on']) ? 1 : 0;
+    $rank = _trackStatusRank((string) $s['status']);
+    if ($on) {
+        if (_trackLalamoveUrl((string) $s['lalamove_url']) === '') jsonError('这车货还没有拉拉木的分享链接，先点「编辑」贴进去');
+        if ($rank < 0 || $rank > 2) jsonError('这车货已经到了、签收了或取消了，不用再给客户看位置');
+    }
+    $go = $on && $rank < 2;
+    $pdo->prepare("UPDATE shipments SET live_map = ?" . ($go ? ", status = 'departed'" : '') . ", updated_at = datetime('now','localtime') WHERE id = ?")
+        ->execute([$on, (int) $s['id']]);
+    if ($go) _trackEvent($pdo, (int) $s['id'], 'status', ['status' => 'departed', 'visible' => 1, 'actor' => 'staff', 'user_id' => (int) $user['id']]);
+    opLog($pdo, 'inquiry', (int) $s['inquiry_id'], 'shipment_live_map',
+        "发货 #{$s['id']} " . ($on ? '让客户直接看到司机位置（拉拉木地图）' : '不再给客户看拉拉木地图'), (int) $user['id']);
+    jsonOk([]);
+}
+
 /** 换一条司机链接（发错人了），旧的立刻失效 */
 function handle_resetShipmentToken(PDO $pdo, array $input, array $user): void
 {
@@ -223,6 +269,13 @@ function _trackCustomerSeesLocation(array $s): bool
     $km = _trackDistanceKm($s['origin_lat'] !== null ? (float) $s['origin_lat'] : null, $s['origin_lng'] !== null ? (float) $s['origin_lng'] : null,
         (float) $s['last_lat'], (float) $s['last_lng']);
     return $km !== null && $km >= TRACK_HIDE_LOCATION_KM;
+}
+
+/** 给客户页嵌的拉拉木地图地址；没开、不在路上、链接不对都返回 '' */
+function _trackCustomerLiveMap(array $s): string
+{
+    if ((int) ($s['live_map'] ?? 0) !== 1 || $s['status'] !== 'departed') return '';
+    return _trackLalamoveUrl((string) $s['lalamove_url']);
 }
 
 /** 客户能看到的报价：最新一张「已发送 / 已确认」的报价单，只给名称、规格、数量、单价、金额、合计 */
@@ -264,7 +317,7 @@ function _trackCustomerQuote(PDO $pdo, int $iid): ?array
     ];
 }
 
-/** 一车货给客户看的样子：不带货拉拉链接、发车点、装货照片；司机电话后台勾了才给；位置离发车点 3 公里后才给 */
+/** 一车货给客户看的样子：不带发车点、装货照片；司机电话后台勾了才给；位置离发车点 3 公里后才给；拉拉木地图跟单点开了才给 */
 function _trackCustomerShipment(array $s, array $events): array
 {
     $see = _trackCustomerSeesLocation($s);
@@ -279,6 +332,7 @@ function _trackCustomerShipment(array $s, array $events): array
         'vehicle' => (string) $s['vehicle'],
         'eta_text' => (string) $s['eta_text'],
         'location' => $see ? ['lat' => round((float) $s['last_lat'], 5), 'lng' => round((float) $s['last_lng'], 5), 'at' => (string) $s['last_loc_at']] : null,
+        'live_map' => _trackCustomerLiveMap($s),
         'location_hidden_reason' => $see ? '' : ($s['status'] === 'departed' ? ($s['last_lat'] === null ? 'no_signal' : 'near_origin') : ''),
         'signed_name' => (string) ($s['signed_name'] ?? ''),
         'signed_at' => (string) ($s['signed_at'] ?? ''),
@@ -308,7 +362,8 @@ function handle_publicTrack(PDO $pdo, array $input): void
     $st->execute([$iid]);
     $inq = $st->fetch();
     if (!$inq) jsonError('链接无效', 404);
-    $pdo->prepare("UPDATE track_links SET view_count = view_count + 1, last_viewed_at = datetime('now','localtime') WHERE inquiry_id = ?")->execute([$iid]);
+    // 页面开着会自己刷新位置，那种不算「客户打开过」
+    if (empty($input['poll'])) $pdo->prepare("UPDATE track_links SET view_count = view_count + 1, last_viewed_at = datetime('now','localtime') WHERE inquiry_id = ?")->execute([$iid]);
 
     // 明细：每一行是不是已经报了价
     $st = $pdo->prepare("SELECT id, product_name, spec, unit, qty FROM inquiry_items WHERE inquiry_id = ? ORDER BY line_no, id");

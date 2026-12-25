@@ -268,6 +268,7 @@ switch ($action) {
     case 'saveShipment':          handle_saveShipment($pdo, $input, $user); break;
     case 'updateShipmentStatus':  handle_updateShipmentStatus($pdo, $input, $user); break;
     case 'resetShipmentToken':    handle_resetShipmentToken($pdo, $input, $user); break;
+    case 'setShipmentLiveMap':    handle_setShipmentLiveMap($pdo, $input, $user); break;
     case 'publicTrack':           handle_publicTrack($pdo, $input); break;
     case 'publicTrackSign':       handle_publicTrackSign($pdo, $input); break;
     case 'publicDriverGet':       handle_publicDriverGet($pdo, $input); break;

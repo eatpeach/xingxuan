@@ -4,6 +4,7 @@ import { CopyOutlined, EditOutlined, EnvironmentOutlined, LinkOutlined, PlusOutl
 import dayjs from 'dayjs'
 import { api } from '../../api'
 import { copyText } from '../../utils/copyText'
+import { hasLalamoveLink } from '../../utils/driverMap'
 
 /**
  * 商机里的「客户进度链接」和「发货跟踪」（20261218）。规则见 backend/api/handlers/track.php 文件头。
@@ -11,6 +12,8 @@ import { copyText } from '../../utils/copyText'
  * - 客户进度链接：一个商机一条，发给客户自己看报价 / 付款 / 发货 / 司机位置。
  * - 发货跟踪：一车货一条司机链接，发给供应商或司机（货拉拉、供应商自己的车、我们的车都一样）。
  *   司机不点的话，这里「手动更新进度」补上。
+ * - 叫的拉拉木（20261225）：把 App 里「分享」出来的链接贴进来，点一下「让客户直接看到司机位置」，
+ *   客户的进度链接里就直接显示拉拉木的实时地图，不用再单独发拉拉木链接。
  * 话术只复制，由人自己发（不连企业微信）。
  */
 
@@ -24,6 +27,9 @@ export const SHIP_STATUS: Record<string, { text: string; color: string }> = {
 }
 const ACTOR: Record<string, string> = { driver: '司机', staff: '跟单', customer: '客户' }
 const origin = () => window.location.origin
+
+/** 开之前要让人知道的事：按钮的确认框和编辑弹窗里用同一段 */
+const LIVE_WARN = '地图上有取货点的图标（取货地址和发货人名字不显示）。不想让客户知道货从哪里发的，就不要开。'
 
 const copy = (text: string, ok = '已复制') => copyText(text).then(() => message.success(ok)).catch(() => message.error('复制失败'))
 
@@ -88,6 +94,8 @@ export default function DeliveryTracking({ inquiryId }: { inquiryId: number }) {
   const driverUrl = (s: any) => `${origin()}/p/drive/${s.token}`
   const driverMsg = (s: any) => `Halo Pak, ini link untuk pengiriman ${s.title}${s.items_text ? ` (${s.items_text.split('\n')[0]})` : ''}.\n`
     + `Tolong buka link ini saat jalan: isi nomor plat, tekan tombol status (dimuat → berangkat → sampai), nyalakan "bagikan lokasi", dan foto saat bongkar. Tidak perlu install aplikasi.\n${driverUrl(s)}`
+  const setLive = (s: any, on: boolean) => api.post('setShipmentLiveMap', { shipment_id: s.id, on: on ? 1 : 0 })
+    .then(() => { message.success(on ? '好了，客户打开进度链接就能直接看到司机位置' : '已收回，客户看不到拉拉木的地图了'); load() }).catch(() => {})
   const resetToken = (s: any) => api.post('resetShipmentToken', { shipment_id: s.id }).then(() => { message.success('已换新司机链接，旧的打不开了'); load() }).catch(() => {})
 
   if (!info) return null
@@ -96,7 +104,8 @@ export default function DeliveryTracking({ inquiryId }: { inquiryId: number }) {
     <div className="ship-wrap">
       <style>{css}</style>
       <div className="ship-head">
-        <span className="muted">一车货一条司机链接，发给供应商或司机：手机打开填车牌、点进度、共享位置、拍照，不用装 App。司机不点就在这里手动更新。</span>
+        <span className="muted">叫了拉拉木：点「新建一车」，把 App 里分享出来的链接贴进去，客户在进度链接里就能直接看到司机在哪。<br />
+          不是拉拉木的车：把司机链接发给供应商或司机，手机打开填车牌、点进度、共享位置、拍照，不用装 App。司机不点就在这里手动更新。</span>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setEdit({ dest_text: info.inquiry?.delivery_receiver || '' })}>新建一车</Button>
       </div>
       {ships.length === 0 && <Empty description="还没有发货记录" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
@@ -123,17 +132,30 @@ export default function DeliveryTracking({ inquiryId }: { inquiryId: number }) {
             {s.items_text && <div className="pre">{s.items_text}</div>}
             {s.dest_text && <div className="muted pre">送到：{s.dest_text}</div>}
             <Space wrap size={12} style={{ marginTop: 6 }}>
+              {s.customer_sees_live_map ? (
+                <span>
+                  <Tag color="green"><EnvironmentOutlined /> 客户能直接看到司机位置</Tag>
+                  <Popconfirm title="不给客户看拉拉木的地图了？" onConfirm={() => setLive(s, false)}><a>收回</a></Popconfirm>
+                </span>
+              ) : s.can_live_map && (
+                <Popconfirm title="司机取到货了吗？让客户直接看到司机位置" okText="开" cancelText="先不开" onConfirm={() => setLive(s, true)}
+                  description={<div style={{ maxWidth: 340 }}>客户打开进度链接就能看到拉拉木的实时地图，进度同时改成「运输中」。<br />{LIVE_WARN}</div>}>
+                  <Button type="primary" size="small" icon={<EnvironmentOutlined />}>让客户直接看到司机位置</Button>
+                </Popconfirm>
+              )}
               {s.last_lat !== null ? (
                 <a href={`https://www.google.com/maps?q=${s.last_lat},${s.last_lng}`} target="_blank" rel="noreferrer">
                   <EnvironmentOutlined /> 司机位置（{dayjs(s.last_loc_at).format('MM-DD HH:mm')}）
                 </a>
-              ) : <span className="muted"><EnvironmentOutlined /> 司机还没共享位置</span>}
-              {s.status === 'departed' && (
+              ) : !s.lalamove_url && <span className="muted"><EnvironmentOutlined /> 司机还没共享位置</span>}
+              {s.status === 'departed' && !s.customer_sees_live_map && (
                 <Tooltip title="司机离第一次定位的地方 3 公里以后，客户才看得到位置，防止客户顺着找到供应商仓库">
-                  <Tag color={s.customer_sees_location ? 'blue' : 'default'}>{s.customer_sees_location ? '客户看得到位置' : '客户暂时看不到位置（离发车点不到 3 公里）'}</Tag>
+                  <Tag color={s.customer_sees_location ? 'blue' : 'default'}>
+                    {s.customer_sees_location ? '客户看得到位置' : s.last_lat === null ? '客户现在看不到位置' : '客户暂时看不到位置（离发车点不到 3 公里）'}
+                  </Tag>
                 </Tooltip>
               )}
-              {s.lalamove_url && <a href={s.lalamove_url} target="_blank" rel="noreferrer">货拉拉跟踪（内部）</a>}
+              {s.lalamove_url && <a href={s.lalamove_url} target="_blank" rel="noreferrer">拉拉木原链接（内部）</a>}
               {s.eta_text && <span>预计到达：{s.eta_text}</span>}
             </Space>
             {s.status === 'signed' && (
@@ -171,18 +193,42 @@ export default function DeliveryTracking({ inquiryId }: { inquiryId: number }) {
 function ShipmentEdit({ value, inquiryId, onClose, onSaved }: { value: any; inquiryId: number; onClose: () => void; onSaved: () => void }) {
   const [form] = Form.useForm()
   const [busy, setBusy] = useState(false)
+  const [live, setLive] = useState(false)   // 保存后客户马上能看到拉拉木的地图
+  const link = Form.useWatch('lalamove_url', form)
+  const canLive = hasLalamoveLink(link) && (!value?.id || ['preparing', 'loaded', 'departed'].includes(value.status))
   useEffect(() => {
-    if (value) form.setFieldsValue({ title: '', items_text: '', dest_text: '', driver_name: '', driver_phone: '', plate_no: '', vehicle: '',
+    if (!value) return
+    setLive(!!value.customer_sees_live_map)
+    form.setFieldsValue({ title: '', items_text: '', dest_text: '', driver_name: '', driver_phone: '', plate_no: '', vehicle: '',
       lalamove_url: '', eta_text: '', ...value, show_driver_phone: Number(value.show_driver_phone) === 1 })
   }, [value])
+  const save = async () => {
+    const v = await form.validateFields().catch(() => null)
+    if (!v) return
+    setBusy(true)
+    try {
+      const r: any = await api.post('saveShipment', { ...v, show_driver_phone: v.show_driver_phone ? 1 : 0, ...(value.id ? { shipment_id: value.id } : { inquiry_id: inquiryId }) })
+      if (canLive && live !== !!value.customer_sees_live_map) await api.post('setShipmentLiveMap', { shipment_id: value.id || r.id, on: live ? 1 : 0 })
+      message.success(canLive && live ? '已保存，客户打开进度链接就能直接看到司机位置' : '已保存')
+      onSaved()
+    } catch { /* 拦截器已提示 */ } finally { setBusy(false) }
+  }
   return (
-    <Modal open={!!value} title={value?.id ? `编辑：${value.title}` : '新建一车'} onCancel={onClose} confirmLoading={busy} zIndex={9999} width={560}
-      onOk={() => form.validateFields().then((v) => {
-        setBusy(true)
-        api.post('saveShipment', { ...v, show_driver_phone: v.show_driver_phone ? 1 : 0, ...(value.id ? { shipment_id: value.id } : { inquiry_id: inquiryId }) })
-          .then(() => { message.success('已保存'); onSaved() }).catch(() => {}).finally(() => setBusy(false))
-      })}>
+    <Modal open={!!value} title={value?.id ? `编辑：${value.title}` : '新建一车'} onCancel={onClose} confirmLoading={busy} zIndex={9999} width={560} onOk={save}>
       <Form form={form} layout="vertical">
+        <Form.Item name="lalamove_url" label="拉拉木分享链接（叫了拉拉木就贴这里，下面的都可以不填）" extra="在拉拉木 App 的订单里点「分享」，复制出来的整段贴进来就行">
+          <Input placeholder="https://share.lalamove.com/…" maxLength={2000} allowClear />
+        </Form.Item>
+        {link && !hasLalamoveLink(link) && (
+          <Alert type="warning" showIcon style={{ margin: '-8px 0 18px' }}
+            message="这不是拉拉木的分享链接（要 https://share.lalamove.com/ 开头的）。能存，但客户页显示不了地图，只有自己人能点开。" />
+        )}
+        {canLive && (
+          <div className="live-pick">
+            <Checkbox checked={live} onChange={(e) => setLive(e.target.checked)}><b>司机取到货了，让客户直接看到司机位置</b></Checkbox>
+            <div className="muted">保存后进度改成「运输中」，客户打开进度链接就能看到拉拉木的实时地图。{LIVE_WARN}</div>
+          </div>
+        )}
         <Form.Item name="title" label="叫什么（客户看得到）" extra="不填自动叫「第 N 车」"><Input placeholder="如：第 1 车 · 电缆" maxLength={60} /></Form.Item>
         <Form.Item name="items_text" label="这车装了什么（客户看得到）"><Input.TextArea rows={2} placeholder="如：YJV 电缆 4×95 200 米" maxLength={1000} /></Form.Item>
         <Form.Item name="dest_text" label="送货地址（司机看得到）" extra="默认带的是交付流程里的收货信息；不想让供应商看到客户电话就删掉电话"><Input.TextArea rows={2} maxLength={500} /></Form.Item>
@@ -196,7 +242,6 @@ function ShipmentEdit({ value, inquiryId, onClose, onSaved }: { value: any; inqu
           <Form.Item name="vehicle" label="车型"><Input placeholder="CDD / 皮卡 / 货拉拉" maxLength={60} /></Form.Item>
           <Form.Item name="eta_text" label="预计到达（客户看得到）"><Input placeholder="如：今天下午 3 点前" maxLength={60} /></Form.Item>
         </Space>
-        <Form.Item name="lalamove_url" label="货拉拉跟踪链接（只有自己人看得到）" extra="货拉拉链接里有取货地址，所以不给客户"><Input placeholder="https://…" maxLength={500} /></Form.Item>
       </Form>
     </Modal>
   )
@@ -235,6 +280,8 @@ const css = `
 .ship-wrap .muted{color:#999}
 .ship-wrap .pre{white-space:pre-wrap;margin-top:4px}
 .ship-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.live-pick{background:#f0f6ff;border-radius:8px;padding:10px 12px;margin:-8px 0 18px}
+.live-pick .muted{color:#666;font-size:12px;margin:4px 0 0 24px}
 .ship{border:1px solid #eef0f3;border-radius:8px;padding:12px;margin-bottom:10px;background:#fff}
 .ship.off{opacity:.55}
 .ship .row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}

@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { Button, Checkbox, Image, Input, Modal, Spin, message } from 'antd'
 import dayjs from 'dayjs'
 import { api } from '../api'
+import { GpsMap, LalamoveMap } from '../components/DriverMap'
 
 /**
  * 客户进度页 /p/track/:token（20261218）—— 免登录，发给客户的链接
@@ -27,7 +28,10 @@ const T: Record<string, [string, string]> = {
   now_done: ['全部货物已签收，感谢您的信任', 'Semua barang sudah diterima. Terima kasih!'],
   expected: ['预计交付', 'Perkiraan tiba'],
   shipments: ['发货信息', 'Info Pengiriman'], driver: ['司机', 'Sopir'], plate: ['车牌', 'Plat'],
-  loc_view: ['查看司机位置', 'Lihat lokasi sopir'], loc_upd: ['位置更新于', 'Lokasi diperbarui'],
+  loc_now: ['司机现在的位置', 'Posisi sopir saat ini'], loc_upd: ['位置更新于', 'Lokasi diperbarui'],
+  loc_open: ['用谷歌地图打开', 'Buka di Google Maps'], loc_loading: ['地图加载中…', 'Memuat peta…'],
+  loc_live_tip: ['车的图标就是司机，由 Lalamove 实时更新。地图上显示 “This order has been completed”，就是已经送到了。',
+    'Ikon kendaraan adalah posisi sopir, diperbarui langsung oleh Lalamove. Jika muncul “Pesanan ini telah diselesaikan”, barang sudah sampai.'],
   loc_near: ['车辆刚出发，稍后显示位置', 'Truk baru berangkat, lokasi akan tampil sebentar lagi'],
   loc_none: ['司机还没有开启位置共享', 'Sopir belum membagikan lokasi'],
   sign_btn: ['确认收货', 'Konfirmasi terima barang'], sign_title: ['确认收货', 'Konfirmasi Terima Barang'],
@@ -69,12 +73,24 @@ export default function TrackPage() {
       .finally(() => setLoading(false))
   }, [token])
   useEffect(load, [load])
-  // 有车在路上就一分钟刷新一次位置
+  // 有车在路上就半分钟刷新一次。自己刷新的不算「客户打开过」；手机一时没网就留着上一次的内容，不弹错、不变成「链接无效」
+  const onRoad = !!data?.shipments?.some((s: any) => s.status === 'departed')
   useEffect(() => {
-    if (!data?.shipments?.some((s: any) => s.status === 'departed')) return
-    const id = setInterval(load, 60000)
-    return () => clearInterval(id)
-  }, [data, load])
+    if (!onRoad) return
+    const poll = () => {
+      if (document.hidden) return
+      fetch(`/api/handler.php?action=publicTrack&poll=1&token=${encodeURIComponent(token)}`)
+        .then(async (r) => {
+          if (r.status === 404) { setErr('invalid'); return }
+          const j = await r.json()
+          if (j?.success && j.data) setData(j.data)
+        })
+        .catch(() => {})
+    }
+    const id = setInterval(poll, 30000)
+    document.addEventListener('visibilitychange', poll)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', poll) }
+  }, [onRoad, token])
   useEffect(() => { try { localStorage.setItem('track_lang', lang) } catch { /* ignore */ } document.title = `${t('title')} · ${data?.company || ''}` }, [lang, data])
 
   const money = (n: number, cur = 'IDR') => {
@@ -152,10 +168,18 @@ export default function TrackPage() {
                 )}
                 {s.eta_text && s.status !== 'signed' && <div className="muted">{t('expected')}：{s.eta_text}</div>}
                 {s.status === 'departed' && (
-                  s.location ? (
-                    <a className="loc" href={`https://www.google.com/maps?q=${s.location.lat},${s.location.lng}`} target="_blank" rel="noreferrer">
-                      <span>📍 {t('loc_view')}</span><span className="muted">{t('loc_upd')} {ago(s.location.at)}</span>
-                    </a>
+                  s.live_map ? (
+                    <div className="map">
+                      <div className="h"><b>📍 {t('loc_now')}</b></div>
+                      <LalamoveMap url={s.live_map} lang={lang} loading={t('loc_loading')} title={t('loc_now')} />
+                      <div className="muted small">{t('loc_live_tip')}</div>
+                    </div>
+                  ) : s.location ? (
+                    <div className="map">
+                      <div className="h"><b>📍 {t('loc_now')}</b><span className="muted small">{t('loc_upd')} {ago(s.location.at)}</span></div>
+                      <GpsMap lat={s.location.lat} lng={s.location.lng} lang={lang} loading={t('loc_loading')} title={t('loc_now')} />
+                      <a className="small" href={`https://www.google.com/maps?q=${s.location.lat},${s.location.lng}`} target="_blank" rel="noreferrer">{t('loc_open')}</a>
+                    </div>
                   ) : <div className="loc off">📍 {t(s.location_hidden_reason === 'no_signal' ? 'loc_none' : 'loc_near')}</div>
                 )}
                 {s.status === 'signed' && (
@@ -286,8 +310,11 @@ const css = `
 .tk .chip.signed{background:#e8f7ee;color:#18884a}.tk .chip.preparing{background:#f3f3f3;color:#888}
 .tk .drv{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:8px 0}
 .tk .plate{background:#1f2329;color:#fff;font-weight:700;padding:1px 8px;border-radius:4px;letter-spacing:1px}
-.tk .loc{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#f0f6ff;border-radius:8px;padding:10px 12px;margin:8px 0;color:#1664d9;font-weight:600;text-decoration:none}
-.tk .loc.off{background:#f6f7f9;color:#8a8f99;font-weight:400}
+.tk .loc{border-radius:8px;padding:10px 12px;margin:8px 0}
+.tk .loc.off{background:#f6f7f9;color:#8a8f99}
+.tk .map{margin:10px 0 14px}
+.tk .map .h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px;color:#1664d9}
+.tk .map>.small{display:block;margin-top:6px}
 .tk .signed{background:#e8f7ee;color:#18884a;border-radius:8px;padding:8px 12px;margin:8px 0}
 .tk .signed.issue{background:#fff1f0;color:#c4302b}
 .tk .tl{list-style:none;padding:0;margin:10px 0}
