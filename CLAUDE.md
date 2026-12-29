@@ -687,6 +687,12 @@ git push
 - 改付款情况走 `saveDealPay`，只动这几个字段、每次进 `deal_confirm_logs`；负责人、管理员、能登记税票的账号能改（所以在 `BRANCH_GUARD_EXEMPT` 里，权限在 handler 内判断）。
 - 这几个字段不给客户看：已加进 `COSTING_INTERNAL_ORDER_FIELDS`。测试 `backend/tests/deal_pay_via_test.php`、`frontend/tests/payVia.test.ts`。
 
+**15. 数字员工连接窗（12-29）**：`frontend/public/staff-bridge.html`，一个独立的静态小页面，不进前端打包，不改任何现有功能。
+- 跟单员在自己的「我的随身本」页面（claude.ai 上的私人页面）点「连上系统」时打开它，用本人已登录的账号替那个页面查单、建草稿。token 不出这个小窗。
+- 🔴 只认写死的那一个来源（`PAGE`），别的网站发来的消息一律不理；只放行 `READ` / `WRITE` 名单里的 action。能写的只有：建商机、给**这个小窗刚建的**商机派供应商和生成报价草稿、新建送货单、加一行进线。
+- 🔴 名单里不许加：发送给客户、确认到账、作废、删除、改旧单、改权限、改设置。权限照旧由后端按账号管，这里不多给。
+- 改了上面这些 action 的参数或返回，记得这里也在用。拿掉：删 `frontend/public/staff-bridge.html` 和 `frontend/dist/staff-bridge.html` 即可。
+
 ### F. 数据操作规范
 
 - 一律 PHP 脚本放 scripts/data-fixes/，幂等 + 无参 dry-run + --apply 真执行

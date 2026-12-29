@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>星选系统 · 数字员工连接</title>
+<!--
+  数字员工连接窗（20261229）
+  跟单员自己的「我的随身本」页面（claude.ai 上的私人页面，只有本人能打开）点「连上系统」时打开这个小窗。
+  小窗用他自己已登录的账号替那个页面查数据、开报价单草稿，页面拿不到 token。
+
+  红线：
+  - 只认下面 PAGE 这一个来源，别的网站发来的消息一律不理。
+  - 只放行 READ / WRITE 名单里的接口。没有删除、作废、确认到账、发送给客户、改权限、改设置。
+  - 派供应商、生成报价只能动这个小窗自己刚建的商机，碰不到别的单子（生成报价会覆盖同一商机的旧报价）。
+  - 权限还是后端按账号管，这里不多给任何权限。没登录就不能用。
+  关掉：删掉本文件（frontend/public 和 frontend/dist 各一份）即可，不影响别的功能。
+-->
+<style>
+  body{margin:0;font:15px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#0a1a4f;background:#f4f8ff}
+  main{padding:20px}h1{font-size:18px;margin:0 0 6px}p{margin:0 0 10px;color:#45568a}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#c3cbe0;margin-right:8px}.on .dot{background:#17a673}.bad .dot{background:#e0483a}
+  a{color:#002fa7}ul{margin:0;padding:0;list-style:none;font-size:13px;color:#6a78a3}
+</style>
+</head>
+<body>
+<main id="box"><h1><span class="dot"></span><span id="t">正在连接……</span></h1><p id="s"></p><ul id="log"></ul></main>
+<script>
+(function () {
+  'use strict';
+  var PAGE = 'https://7f51357f-e9f5-47f4-9cb6-0663f5507ff7.frame.claudeusercontent.com';
+  var API = '/api/handler.php?action=';
+  var READ = ['me', 'listCustomers', 'getCustomer', 'listInquiries', 'searchInquiries', 'getInquiry', 'listCustomerQuotes', 'getCustomerQuote', 'getQuoteCosting',
+    'listOrders', 'getOrder', 'getDeliveryNoteDefaults', 'nextDeliveryNoteNo', 'listDeliveryNotes', 'listSuppliers', 'supplierPriceHistory', 'supplierDeals', 'supplierDealDetail',
+    'weeklyReport', 'listLeadSheet', 'listTaxInvoices', 'listCorpTodo', 'listPaymentAccounts'];
+  var WRITE = {
+    createInquiry: function () { return ''; },
+    assignSupplierToItems: function (p) { return mine[p.inquiry_id] ? '' : '只能给刚建的商机派供应商'; },
+    buildCustomerQuote: function (p) { return mine[p.inquiry_id] ? '' : '只能给刚建的商机生成报价'; },
+    saveDeliveryNote: function (p) { return p.id ? '只能新建送货单，不能改旧的' : ''; },
+    addLeadRow: function () { return ''; }
+  };
+  var mine = {}, user = null, had = null;
+  var $ = function (i) { return document.getElementById(i); };
+  function show(cls, t, s) { $('box').className = cls; $('t').textContent = t; $('s').innerHTML = ''; if (s) $('s').append(s); }
+  function log(t) { var li = document.createElement('li'), d = new Date(); li.textContent = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + '　' + t; $('log').prepend(li); while ($('log').children.length > 6) $('log').lastChild.remove(); }
+  function call(action, method, params) {
+    var token = localStorage.getItem('token'); if (!token) return Promise.reject(new Error('login'));
+    var url = API + encodeURIComponent(action), o = { method: method, headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' };
+    if (method === 'GET') Object.keys(params).forEach(function (k) { if (params[k] != null) url += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); });
+    else { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(params); }
+    return fetch(url, o).then(function (r) {
+      if (r.status === 401) { user = null; throw new Error('login'); }
+      return r.json().catch(function () { throw new Error('系统返回的不是数据（' + r.status + '）'); }).then(function (j) {
+        if (!r.ok || (j && j.success === false)) throw new Error((j && j.message) || ('系统报错 ' + r.status));
+        return j;
+      });
+    });
+  }
+  function send(m) { m.sx = 1; try { if (window.opener) window.opener.postMessage(m, PAGE); } catch (e) { /* 那边关了 */ } }
+  function hello() { send({ hello: true, user: user ? { id: user.id, name: user.name } : null }); }
+  function check() {
+    var token = localStorage.getItem('token') || '';
+    if (token === had && (user || !token)) { hello(); return; }
+    had = token;
+    if (!token) {
+      user = null; var a = document.createElement('a'); a.href = '/admin/login'; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '点这里登录星选系统，登录好这里会自动连上';
+      show('bad', '还没登录', a); hello(); return;
+    }
+    call('me', 'GET', {}).then(function (r) {
+      user = r.user || null; if (!user) throw new Error('login');
+      show('on', '已连上，' + (user.name || user.username), '这个小窗开着就行，可以最小化。关掉就断开。'); hello();
+    }).catch(function (e) { user = null; if (e.message !== 'login') had = ''; show('bad', e.message === 'login' ? '登录过期了' : '没连上', e.message === 'login' ? '到星选系统重新登录一次，这里会自动连上。' : e.message); hello(); });
+  }
+  window.addEventListener('message', function (e) {
+    if (e.origin !== PAGE || !e.data || e.data.sx !== 1) return;
+    var m = e.data, reply = function (o) { o.sx = 1; o.id = m.id; try { e.source.postMessage(o, PAGE); } catch (x) { /* 那边关了 */ } };
+    if (m.ping) { reply({ pong: true, user: user ? { id: user.id, name: user.name } : null }); if (!user) check(); return; }
+    var action = String(m.action || ''), p = m.params && typeof m.params === 'object' ? m.params : {}, write = Object.prototype.hasOwnProperty.call(WRITE, action);
+    if (!write && READ.indexOf(action) < 0) { reply({ ok: false, error: '这个操作不放行：' + action }); return; }
+    var no = write ? WRITE[action](p) : ''; if (no) { reply({ ok: false, error: no }); return; }
+    call(action, write ? 'POST' : 'GET', p).then(function (r) {
+      if (action === 'createInquiry' && r.id) mine[r.id] = true;
+      if (write) log('写入：' + action + (r.no ? ' ' + r.no : '')); reply({ ok: true, data: r });
+    }).catch(function (x) { reply({ ok: false, error: x.message === 'login' ? 'login' : String(x.message || x) }); if (x.message === 'login') check(); });
+  });
+  if (!window.opener) show('bad', '要从「我的随身本」页面里打开', '在那个页面点「连上系统」，这里才会连上。');
+  else {
+    check();
+    setInterval(function () {
+      var gone = true; try { gone = !window.opener || window.opener.closed; } catch (e) { /* 读不到也当没了 */ }
+      if (gone) { user = null; show('bad', '那个页面关掉了', '这个小窗没用了，可以关掉。要用的时候在「我的随身本」里再点「连上系统」。'); window.close(); return; }
+      check();
+    }, 2500);
+  }
+})();
+</script>
+</body>
+</html>
