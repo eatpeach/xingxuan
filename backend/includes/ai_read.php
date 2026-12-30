@@ -429,6 +429,8 @@ function _aiNormalizeUnit(string $unit): string
         'btl' => '瓶', 'botol' => '瓶', 'klg' => '罐', 'kaleng' => '罐', 'pail' => '桶', 'ember' => '桶', 'drum' => '桶', 'galon' => '桶',
         'ltr' => '升', 'liter' => '升', 'litre' => '升', 'psg' => '对', 'pasang' => '对', 'pair' => '对', 'pairs' => '对', 'prs' => '对',
         'lsn' => '打', 'lusin' => '打', 'ikat' => '捆', '條' => '条',
+        'lonjor' => '根', 'ljr' => '根', 'tabung' => '瓶', 'tbg' => '瓶', 'gulung' => '卷', 'keping' => '片', 'stel' => '套',
+        'dos' => '箱', 'jerigen' => '桶', 'kubik' => '立方', 'rit' => '车', 'lot' => '批',
     ];
     $k = rtrim(mb_strtolower($u), '. ');
     return $map[$k] ?? $u;
