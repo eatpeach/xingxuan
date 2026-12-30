@@ -458,7 +458,8 @@ function _aiQuotePrompt(array $catalog): string
 5. 几乎一样、只有尺寸 / 楼层 / 颜色不同的是不同的行，都要抄，不能合并，不能写「同上」
 
 对行的规矩：
-1. 品名是同一样东西，规格里的数字也对得上，才算对上。1*25 和 1*35、50 平方和 35 平方是不同的行
+1. 品名是同一样东西，规格里的数字也对得上，才算对上。1*25 和 1*35、50 平方和 35 平方是不同的行。
+   报价单上这一行没写规格（聊天里常这样：「直接 9.8」）、清单里这样东西又只有一行的，也算对上；清单里有好几种规格的写 0
 2. 品名写法不同、语言不同没关系（pipa = 管，knee / elbow = 弯头，baut = 螺栓）
 3. 每个 id 只用一次。行数和顺序都一样时，按顺序对
 4. 拿不准就写 0，不要硬对
@@ -675,6 +676,10 @@ function _aiCheckQuoteRows(array $rows, array $catalog, array $doubts, array $me
                 . (!$sameQty && $line > 0 && $cq > 0 ? '；这一行一共 ' . $fmt($line) . "，按 {$fmt($cq)} {$c['unit']}摊是 " . $fmt(round($line / $cq, $cur === 'CNY' ? 2 : 0)) . " / {$c['unit']}" : '');
         } elseif (!$sameQty && !$allOne) {
             $d[] = '询价数量是 ' . $fmt($cq) . '，报价单这一行写的是 ' . $fmt($r['qty']) . '，看看是不是对错行了';
+        }
+        // 聊天里常省掉规格：「直接 9.8」。清单里只有一行直接就对上了，但规格要人看一眼（数量写了而且一样的就不用）
+        if (preg_match('/\d/', (string) $c['spec']) && !preg_match('/\d/', $r['name'] . $r['spec'] . $r['model']) && !($r['qty'] > 0 && $sameQty)) {
+            $d[] = "报价单上没写规格，看看是不是「{$c['spec']}」的";
         }
         if ($d) $doubts[$id] = array_merge($doubts[$id] ?? [], $d);
         $items[] = [
