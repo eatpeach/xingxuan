@@ -28,6 +28,8 @@ const AI_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-5.4', 'gpt-4o',
 const AI_READ_BUDGET = 88;
 /** 第一遍已经回来了，复核最多再等多少秒 */
 const AI_CHECK_GRACE = 20;
+/** 识别客户清单时提醒 AI 的几个形近字 */
+const AI_LOOKALIKE = "\n容易看错的字：竖骨（不是坚骨）、天地骨（不是地骨）、石膏板（不是石羔板）、锯片（不是切片）、自攻螺丝（不是自枚螺丝）";
 
 /* ================= 一、调模型 ================= */
 
@@ -219,7 +221,7 @@ function _aiJobJson(array $job): ?array
  * @param string $ask   交代给模型的那句话（会放在图前面）
  * @return array main：每页的 JSON（读失败的页是 null）；check：同上，没有复核就是 null；info：用了什么模型、几秒、错误
  */
-function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $withCheck = true): array
+function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $withCheck = true, string $checkSys = ''): array
 {
     $t0 = microtime(true);
     $n = count($pages);
@@ -245,7 +247,10 @@ function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $
     $jobs = [];
     foreach ($msgs as $m) $jobs[] = ['messages' => $m, 'model' => $cfg['vision_model'], 'opts' => []];
     $check = $withCheck && $cfg['check_model'] !== '' && $cfg['check_model'] !== $cfg['vision_model'];
-    if ($check) foreach ($msgs as $m) $jobs[] = ['messages' => $m, 'model' => $cfg['check_model'], 'opts' => [], 'optional' => true];
+    if ($check) foreach ($msgs as $m) {
+        if ($checkSys !== '') $m[0]['content'] = $checkSys;
+        $jobs[] = ['messages' => $m, 'model' => $cfg['check_model'], 'opts' => [], 'optional' => true];
+    }
     $res = _aiRunJobs($cfg, $jobs, $t0 + AI_READ_BUDGET);
 
     $main = array_map('_aiJobJson', array_slice($res, 0, $n));
@@ -420,10 +425,12 @@ function _aiQuotePrompt(array $catalog): string
 {$list}
 
 只输出 JSON，不要解释：
-{"rows_seen":0,"total":"","tax":"","items":[{"id":0,"n":"","s":"","u":"","q":"","p":"","a":"","b":"","m":"","l":"","r":""}],"remark":""}
+{"rows_seen":0,"cur":"","total":"","freight":"","tax":"","items":[{"id":0,"n":"","s":"","u":"","q":"","p":"","a":"","b":"","m":"","l":"","r":""}],"remark":""}
 
 每个键的意思：
-- rows_seen：报价单上一共有几个产品行（不算表头、合计）。先数，再抄，一行都不能少
+- rows_seen：报价单上一共有几个产品行（不算表头、合计、运费）。先数，再抄，一行都不能少
+- cur：报价单上写明的币种：Rp / IDR 写 "IDR"，¥ / 元 / RMB / 人民币 写 "CNY"，$ / USD 写 "USD"；没写就空着，不要猜
+- freight：运费（ongkos kirim / ongkir / 送货费）单独写了一行金额的，照抄那个金额，不要放进 items；没有就空着
 - total：报价单上写的货款合计，照抄原文；没写就空着
 - tax：报价单上写明单价含税（含税 / inc PPN / sudah PPN）写 "含税"，写明不含税（不含税 / belum PPN / exc PPN，或者合计下面另加一行 PPN）写 "不含税"，没写就空着
 - id：对上的询价清单 id，对不上写 0（这一行照样要抄）
@@ -492,6 +499,37 @@ function _aiSettleRow(array $r, string $currency = 'IDR'): array
     $r['amount'] = $amount;
     $r['proved'] = $r['price_note'] === '' && $fits($r['price'], $qty, $amount);
     return $r;
+}
+
+/** 报价单上写的币种 → CNY / IDR / USD，没写或认不出 = 空 */
+function _aiCurrency(string $s): string
+{
+    $u = strtoupper(trim($s));
+    if ($u === '') return '';
+    if (preg_match('/IDR|RP|盾/u', $u)) return 'IDR';
+    if (preg_match('/CNY|RMB|¥|￥|元|人民币/u', $u)) return 'CNY';
+    return preg_match('/USD|\$|美/u', $u) ? 'USD' : '';
+}
+
+/**
+ * 微信里报价常常省掉三个零：「弯头 12.5，直接 9.8，方管 187」。印尼盾没有十几盾的东西，
+ * 一张单子里一半以上的单价不到 50，就是按「千」写的 → 整张乘 1000，外面要说一声。
+ * 返回 [行, 乘过没有]。
+ */
+function _aiScaleThousands(array $rows, string $currency): array
+{
+    if (strtoupper($currency) !== 'IDR') return [$rows, false];
+    $p = array_filter(array_column($rows, 'price'), fn ($x) => $x !== null);
+    $tiny = count(array_filter($p, fn ($x) => $x < 50));
+    if (!$p || $tiny * 2 < count($p)) return [$rows, false];
+    foreach ($rows as &$r) {
+        if ($r['price'] === null || $r['price'] >= 10000) continue;
+        // 金额栏也是按千写的（12.5 × 35 = 437.5）就一起乘；金额是全数的，_aiSettleRow 已经把单价补成千了
+        if ($r['amount'] > 0 && $r['qty'] > 0 && abs($r['price'] * $r['qty'] - $r['amount']) <= max(1, $r['amount'] * 0.001)) $r['amount'] *= 1000;
+        $r['price'] = round($r['price'] * 1000, 2);
+    }
+    unset($r);
+    return [$rows, true];
 }
 
 /**
@@ -568,6 +606,15 @@ function _aiCheckQuoteRows(array $rows, array $catalog, array $doubts, array $me
         }
     }
 
+    // 报价单写的不是这张单的币种：数字照样认出来，但每一行都要换算过才能存
+    $cn = ['IDR' => '印尼盾', 'CNY' => '人民币', 'USD' => '美元'];
+    $qc = (string) ($meta['quote_cur'] ?? '');
+    $otherCur = $qc !== '' && $qc !== $cur ? ($cn[$qc] ?? $qc) : '';
+
+    // 价目表那种报价单，数量一栏全写 1：不是对错行，别每行都标
+    $qs = array_filter(array_column($rows, 'qty'), fn ($q) => $q > 0);
+    $allOne = count($qs) >= 2 && !array_filter($qs, fn ($q) => abs($q - 1) > 0.0001);
+
     $items = [];
     $unmatched = [];
     $seen = [];
@@ -594,22 +641,27 @@ function _aiCheckQuoteRows(array $rows, array $catalog, array $doubts, array $me
         if ($r['price'] === null) {
             $d[] = '没认出单价，要手填';
         } else {
+            if ($otherCur !== '') $d[] = "单价是{$otherCur}，要换算";
             if ($r['price_note'] !== '') $d[] = $r['price_note'];
             if ($r['qty'] > 0 && $r['amount'] > 0 && !$r['proved'] && $r['price_note'] === '') {
                 $d[] = '单价 ' . $fmt($r['price']) . ' × 数量 ' . $fmt($r['qty']) . ' 不等于报价单上的金额 ' . $fmt($r['amount']) . '，单价可能认错了';
             }
-            if ($cur !== 'CNY' && $r['price'] < 50) $d[] = '单价只有 ' . $fmt($r['price']) . '，像是少了三个零';
+            if ($cur !== 'CNY' && $r['price'] < 50 && $otherCur === '') $d[] = '单价只有 ' . $fmt($r['price']) . '，像是少了三个零';
             if ($srcNums && !$r['proved'] && $r['price_note'] === '' && !isset($srcNums[(string) round($r['price'], 2)]) && !isset($srcNums[(string) round($r['price'] / 1000, 2)])) {
                 $d[] = '单价 ' . $fmt($r['price']) . ' 在报价单原文里找不到';
             }
         }
-        if ($r['qty'] > 0 && abs($r['qty'] - (float) $c['qty']) > 0.0001) {
-            $d[] = '询价数量是 ' . $fmt((float) $c['qty']) . '，报价单这一行写的是 ' . $fmt($r['qty']) . '，看看是不是对错行了';
-        }
         $uq = _aiUnitClass($r['unit']);
         $uc = _aiUnitClass((string) $c['unit']);
+        $cq = (float) $c['qty'];
+        $sameQty = !($r['qty'] > 0) || abs($r['qty'] - $cq) <= 0.0001;
         if ($uq !== '' && $uc !== '' && $uq !== $uc) {
-            $d[] = "报价单按「{$r['unit']}」报价，询价单位是「{$c['unit']}」，单价要不要换算";
+            // 按根卖、按米询价这种：把这一行的总价摊到询价数量上，给人参考，不替他改
+            $line = $r['amount'] > 0 ? $r['amount'] : ($r['price'] > 0 && $r['qty'] > 0 ? $r['price'] * $r['qty'] : 0);
+            $d[] = "报价单按「{$r['unit']}」报价" . ($sameQty || !($r['qty'] > 0) ? '' : "（{$fmt($r['qty'])} {$r['unit']}）") . "，询价是 {$fmt($cq)} {$c['unit']}，单价要换算"
+                . (!$sameQty && $line > 0 && $cq > 0 ? '；这一行一共 ' . $fmt($line) . "，按 {$fmt($cq)} {$c['unit']}摊是 " . $fmt(round($line / $cq, $cur === 'CNY' ? 2 : 0)) . " / {$c['unit']}" : '');
+        } elseif (!$sameQty && !$allOne) {
+            $d[] = '询价数量是 ' . $fmt($cq) . '，报价单这一行写的是 ' . $fmt($r['qty']) . '，看看是不是对错行了';
         }
         if ($d) $doubts[$id] = array_merge($doubts[$id] ?? [], $d);
         $items[] = [
@@ -626,11 +678,18 @@ function _aiCheckQuoteRows(array $rows, array $catalog, array $doubts, array $me
 
     $notes = [];
     $total = _aiNum($meta['total'] ?? '', $cur) ?? 0.0;
+    $freight = _aiNum($meta['freight'] ?? '', $cur) ?? 0.0;
+    if (!empty($meta['thousand'])) {
+        $notes[] = '这张报价单的单价是按「千」写的（12.5 就是 12,500），已经乘了 1,000，看一眼对不对';
+        if ($total > 0 && $total < $sum / 100) $total *= 1000;
+        if ($freight > 0 && $freight < 10000) $freight *= 1000;
+    }
     $totalOk = false;
     if ($total > 0 && $sumOk) {
-        // 总价栏有时写的是加了 11% 税的，两种都算对得上
-        $hit = fn (float $x) => abs($sum * $x - $total) <= max(1, $total * 0.0005);
-        $totalOk = $hit(1.0) || $hit(1.11);
+        // 总价栏有时加了 11% 税、有时加了运费，都算对得上
+        foreach ([$sum, $sum * 1.11, $sum + $freight, ($sum + $freight) * 1.11, $sum * 1.11 + $freight] as $x) {
+            if (abs($x - $total) <= max(1, $total * 0.0005)) $totalOk = true;
+        }
         if (!$totalOk) {
             $notes[] = '各行加起来是 ' . $fmt($sum) . '，报价单上写的总价是 ' . $fmt($total) . '，差 ' . $fmt(abs($sum - $total)) . '：有行认错或者漏了，保存前逐行核对';
         }
@@ -642,6 +701,8 @@ function _aiCheckQuoteRows(array $rows, array $catalog, array $doubts, array $me
             if (!$doubts[$id]) unset($doubts[$id]);
         }
     }
+    if ($freight > 0) $notes[] = '报价单上另外写了运费 ' . $sym . $fmt($freight) . '，没有算进下面的单价';
+    if ($otherCur !== '') array_unshift($notes, "报价单写的是{$otherCur}，这张单的成本价是" . ($cn[$cur] ?? $cur) . '，要先换算再保存');
     $missing = array_values(array_filter($catalog, fn ($c) => !isset($seen[(int) $c['id']])));
     $rowsSeen = (int) ($meta['rows_seen'] ?? 0);
     if ($missing) {

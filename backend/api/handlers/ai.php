@@ -1008,8 +1008,7 @@ function _aiVocabPromptBlock(PDO $pdo): string
     if (!$names) return '';
     $txt = implode('、', array_slice($names, 0, 200));
     if (mb_strlen($txt) > 2000) $txt = mb_substr($txt, 0, 2000);
-    return "\n下面是本公司常用的品名，**只在字看不清的时候**用来帮忙判断；看得清就照抄原文，不要往上靠：\n{$txt}\n"
-        . "容易看错的字：竖骨（不是坚骨）、天地骨（不是地骨）、石膏板（不是石羔板）、锯片（不是切片）、自攻螺丝（不是自枚螺丝）";
+    return "\n下面是本公司常用的品名，**只在字看不清的时候**用来帮忙判断；看得清就照抄原文，不要往上靠：\n{$txt}" . AI_LOOKALIKE;
 }
 
 /* ================= 客户清单 → 商机明细 ================= */
@@ -1032,7 +1031,9 @@ function _aiFixTerms(array $rows, array $map, array &$hits): array
 function _aiReadList(PDO $pdo, array $cfg, array $pages, string $hint = ''): array
 {
     $ask = ($hint !== '' ? "客户附加说明：{$hint}\n" : '') . '把下面的内容逐行抄成明细。';
-    $res = _aiReadPages($cfg, _aiListPrompt(_aiVocabPromptBlock($pdo)), $pages, $ask, isset($pages[0]['image']));
+    // 本公司常用品名只给复核那遍看：给了主读，字糊的时候它会往常用品名上靠（「防滑手套」读成「防割手套」），
+    // 那是两样货。两遍读得不一样会标黄，由人看原图定
+    $res = _aiReadPages($cfg, _aiListPrompt(AI_LOOKALIKE), $pages, $ask, isset($pages[0]['image']), _aiListPrompt(_aiVocabPromptBlock($pdo)));
     if (!array_filter($res['main'], fn ($x) => $x !== null)) jsonError($res['error'] ?: 'AI 没读出内容，请换一张清楚点的图', 500);
 
     $map = _aiTermCorrectionMap($pdo);
@@ -1280,7 +1281,7 @@ function _aiReadSupplierQuote(array $cfg, array $catalog, array $src, array $opt
     //    143 行的单子交给 AI，它会在长列表上自己收尾（只回前 100 行）
     $q = empty($src['images']) ? _aiExtractQuoteRows((string) $src['text']) : null;
     if ($q !== null) {
-        $rows = array_map(fn ($r) => _aiSettleRow($r + ['id' => 0], $cur), $q['rows']);
+        [$rows, $thousand] = _aiScaleThousands(array_map(fn ($r) => _aiSettleRow($r + ['id' => 0], $cur), $q['rows']), $cur);
         $mt = _mtMatchToCatalog($rows, $catalog);
         foreach ($mt['ids'] as $i => $id) $rows[$i]['id'] = $id;
         $doubts = [];
@@ -1292,7 +1293,7 @@ function _aiReadSupplierQuote(array $cfg, array $catalog, array $src, array $opt
                 $doubts[$id][] = '名称写法不一样，报价单上写的是「' . trim($rows[$i]['name'] . ' ' . $rows[$i]['spec']) . '」，看看是不是同一样';
             }
         }
-        $out = _aiCheckQuoteRows($rows, $catalog, $doubts, $meta + ['total' => $q['total'], 'rows_seen' => count($rows)]);
+        $out = _aiCheckQuoteRows($rows, $catalog, $doubts, $meta + ['total' => $q['total'], 'thousand' => $thousand, 'rows_seen' => count($rows)]);
         if ($mt['mode'] === 'positional') {
             array_unshift($out['notes'], '品名写法和询价单不一样，行数一样，是按顺序一行对一行填的，重点看看有没有错位');
             array_unshift($out['warnings'], $out['notes'][0]);
@@ -1311,21 +1312,33 @@ function _aiReadSupplierQuote(array $cfg, array $catalog, array $src, array $opt
     $seen = 0;
     $total = '';
     $tax = '';
+    $freight = '';
+    $thousand = false;
     $remarks = [];
     $lost = [];
+    // 报价单写明了币种就按它的写法认数字（人民币 12.500 是十二块五，印尼盾是一万二千五）
+    $qc = '';
+    foreach ($res['main'] as $p) if ($qc === '' && $p !== null) $qc = _aiCurrency((string) ($p['cur'] ?? ''));
+    $read = function (?array $p) use ($qc, $cur, &$thousand): array {
+        [$r, $k] = _aiScaleThousands(_aiQuoteRows($p, $qc ?: $cur), $qc ?: $cur);
+        $thousand = $thousand || $k;
+        return $r;
+    };
     foreach ($res['main'] as $k => $p) {
         if ($p === null) { $lost[] = $k + 1; continue; }
-        [$pr, $pd] = _aiMergeQuoteReads(_aiQuoteRows($p, $cur), isset($res['check'][$k]) ? _aiQuoteRows($res['check'][$k], $cur) : null, $cur);
+        $pr = $read($p);
+        [$pr, $pd] = _aiMergeQuoteReads($pr, isset($res['check'][$k]) ? $read($res['check'][$k]) : null, $qc ?: $cur);
         $rows = array_merge($rows, $pr);
         foreach ($pd as $id => $x) $doubts[$id] = array_merge($doubts[$id] ?? [], $x);
         $seen += max((int) ($p['rows_seen'] ?? 0), 0);
         // 总价一般在最后一页，前面几页可能有本页小计：以最后写了的为准
         if (_aiNum($p['total'] ?? '', $cur) !== null) $total = (string) $p['total'];
+        if (_aiNum($p['freight'] ?? '', $cur) !== null) $freight = (string) $p['freight'];
         if ($tax === '') $tax = trim((string) ($p['tax'] ?? ''));
         $t = trim((string) ($p['remark'] ?? ''));
         if ($t !== '' && !in_array($t, $remarks, true)) $remarks[] = $t;
     }
-    $out = _aiCheckQuoteRows($rows, $catalog, $doubts, $meta + ['total' => $total, 'tax' => $tax, 'rows_seen' => $seen]);
+    $out = _aiCheckQuoteRows($rows, $catalog, $doubts, $meta + ['total' => $total, 'tax' => $tax, 'freight' => $freight, 'thousand' => $thousand, 'quote_cur' => $qc, 'rows_seen' => $seen]);
     foreach ($lost as $n) {
         $msg = "第 {$n} 页没读出来（{$res['error']}），这一页要另外识别";
         array_unshift($out['notes'], $msg);

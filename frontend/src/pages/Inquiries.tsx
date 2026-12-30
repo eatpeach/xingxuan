@@ -43,7 +43,7 @@ import QuoteFreightButton, { freightTagText } from './inquiry/QuoteFreight'
 import { ItemTranslateButton } from './inquiry/ItemTranslate'
 import { ProfitCell, QuoteCostingPanel } from './inquiry/QuoteCosting'
 import DeliveryTracking, { TrackLinkBox } from './inquiry/DeliveryTracking'
-import AiQuoteReader, { DoubtLine, PicLink, confirmDoubts, type AiQuoteResult } from './inquiry/AiQuoteReader'
+import AiQuoteReader, { DoubtLine, PicLink, SrcLine, confirmDoubts, type AiQuoteResult } from './inquiry/AiQuoteReader'
 import { pastedFile } from '../utils/pastedFile'
 
 function fmtAmt(cur: string, n: number): string {
@@ -2304,6 +2304,7 @@ function InternalQuoteEntry({
           lead_time: m.lead_time || it.lead_time,
           remark: m.remark || it.remark,
           doubt: res.doubts[it.inquiry_item_id] || [],
+          srcRow: m,
         }
       }),
     )
@@ -2445,7 +2446,7 @@ function InternalQuoteEntry({
     // 只录这家能供的行：没填单价的行不算它的（一张清单可以分给几家，不必每行都填）
     const priced = items.filter((it) => Number(it.supplier_price) > 0)
     if (priced.length === 0) return message.warning('至少给一行填上单价')
-    confirmDoubts(priced.filter((it) => it.doubt?.length).length, () => save(goQuote, priced.map(({ doubt: _doubt, ...it }) => it)))
+    confirmDoubts(priced.filter((it) => it.doubt?.length).length, () => save(goQuote, priced.map(({ doubt: _doubt, srcRow: _src, ...it }) => it)))
   }
 
   const save = async (goQuote: boolean, priced: any[]) => {
@@ -2569,6 +2570,7 @@ function InternalQuoteEntry({
                 render: (v: string, r: any, idx: number) => (
                   <>
                     {v}
+                    <SrcLine it={r.srcRow} name={`${r.product_name}${r.spec || ''}`} doubt={r.doubt} />
                     <DoubtLine doubt={r.doubt} onSeen={() => setItems((p) => p.map((x, i) => (i === idx ? { ...x, doubt: [] } : x)))} />
                   </>
                 ),

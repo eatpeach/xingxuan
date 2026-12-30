@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   PageContainer,
@@ -25,7 +25,7 @@ import {
 import { ArrowLeftOutlined, InfoCircleOutlined, SaveOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { api } from '../api'
-import AiQuoteReader, { DoubtLine, confirmDoubts, type AiQuoteResult } from './inquiry/AiQuoteReader'
+import AiQuoteReader, { DoubtLine, SrcLine, confirmDoubts, type AiQuoteItem, type AiQuoteResult } from './inquiry/AiQuoteReader'
 import { DragHandle, OrderNoInput, dndStyles, reorder, useRowDnd } from '../utils/rowDnd'
 import { freightCharged } from '../utils/freight'
 import type { FreightMode } from '../utils/freight'
@@ -977,10 +977,18 @@ function AssignSupplierModal({
   const [leads, setLeads] = useState<Record<number, string>>({})
   /** AI 识别拿不准的行（标黄），自己改过单价或点了「看过了」就去掉 */
   const [doubts, setDoubts] = useState<Record<number, string[]>>({})
+  /** 报价单上的原文，按货品行 id */
+  const [srcs, setSrcs] = useState<Record<number, AiQuoteItem>>({})
+  /** 这个窗口里识别过没有、自己手填过价的行 */
+  const readOnce = useRef(false)
+  const typed = useRef(new Set<number>())
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setSrcs({})
+    readOnce.current = false
+    typed.current = new Set()
     setSelected(preselect)
     setSupplierId(undefined)
     // 成本价默认带出对比表里现在填的
@@ -1017,13 +1025,27 @@ function AssignSupplierModal({
     })
   }
 
-  /** 识别结果填进来：认出单价的行自动勾上，没认出的照旧自己填（20261230） */
+  /**
+   * 识别结果填进来（20261230）：
+   *   · 勾选 = 这张报价单上有的行。打开窗口时默认全勾着，留着会把这家没报的行也算给它；手填过价的行不动
+   *   · 已经定了别家供货的行只填价、不自动勾，怕不知不觉把供应商换掉
+   *   · 一家发来几张图，一张一张识别，后面的往上加，前面标黄的留着
+   */
   const applyAi = (res: AiQuoteResult) => {
     const got = res.items.filter((it) => it.supplier_price > 0)
+    const ids = got.map((it) => it.inquiry_item_id)
+    const taken = rows.filter((r) => ids.includes(r.inquiry_item_id) && r.offers.length > 0 && !preselect.includes(r.inquiry_item_id) && !r.offers.some((o) => o.supplier_id === supplierId)).map((r) => r.inquiry_item_id)
     setPrices((p) => ({ ...p, ...Object.fromEntries(got.map((it) => [it.inquiry_item_id, Number(it.supplier_price)])) }))
     setLeads((p) => ({ ...p, ...Object.fromEntries(got.filter((it) => it.lead_time).map((it) => [it.inquiry_item_id, it.lead_time])) }))
-    setSelected((p) => Array.from(new Set([...p, ...got.map((it) => it.inquiry_item_id)])))
-    setDoubts(res.doubts)
+    const first = !readOnce.current
+    readOnce.current = true
+    setSelected((p) => {
+      const keep = first && preselect.length > 1 ? p.filter((id) => typed.current.has(id)) : p
+      return Array.from(new Set([...keep, ...ids.filter((id) => !taken.includes(id))]))
+    })
+    setSrcs((p) => ({ ...p, ...Object.fromEntries(res.items.map((it) => [it.inquiry_item_id, it])) }))
+    setDoubts((d) => ({ ...Object.fromEntries(Object.entries(d).filter(([id]) => !ids.includes(Number(id)))), ...res.doubts }))
+    if (taken.length) message.info(`有 ${taken.length} 行已经定了别家供货，只填了价、没有勾上。要换成这家的，自己勾一下`, 8)
   }
   const seen = (id: number) =>
     setDoubts((d) => {
@@ -1109,6 +1131,7 @@ function AssignSupplierModal({
                   <div style={{ fontSize: 12, color: '#999' }}>
                     {[r.spec, `${Number(lines[r.inquiry_item_id]?.qty ?? r.qty).toLocaleString()} ${r.unit}`].filter(Boolean).join(' · ')}
                   </div>
+                  <SrcLine it={srcs[r.inquiry_item_id]} name={`${r.product_name}${r.spec || ''}`} doubt={doubts[r.inquiry_item_id]} />
                   <DoubtLine doubt={doubts[r.inquiry_item_id]} onSeen={() => seen(r.inquiry_item_id)} />
                 </div>
               ),
@@ -1142,6 +1165,7 @@ function AssignSupplierModal({
                   formatter={(v) => `${v ?? ''}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
                   parser={(v) => Number(String(v || '').replace(/,/g, '')) as any}
                   onChange={(v) => {
+                    typed.current.add(r.inquiry_item_id)
                     setPrices((p) => ({ ...p, [r.inquiry_item_id]: v == null ? null : Number(v) }))
                     if (doubts[r.inquiry_item_id]) seen(r.inquiry_item_id)
                   }}

@@ -23,6 +23,7 @@ export interface AiQuoteItem {
   src?: string
   src_price?: string
   src_unit?: string
+  src_qty?: string
 }
 
 export interface AiQuoteResult {
@@ -139,7 +140,7 @@ export default function AiQuoteReader({
             </Button>
           </Upload>
           {busy && (
-            <span style={{ fontSize: 12, color: '#595959' }}>两个模型各读一遍，一般要半分钟左右，已经 {sec} 秒</span>
+            <span style={{ fontSize: 12, color: '#595959' }}>两个模型各读一遍，一般十几秒，已经 {sec} 秒</span>
           )}
         </Space>
         <Input.TextArea
@@ -206,6 +207,18 @@ export function PicLink({ url }: { url: string }) {
       <a onClick={() => setOpen(true)}>看原图</a>
       <Image src={url} style={{ display: 'none' }} preview={{ visible: open, onVisibleChange: setOpen, zIndex: 10020 }} />
     </>
+  )
+}
+
+const same = (s: string) => s.toLowerCase().replace(/[\s·*×x\-—_()（）,，.]/g, '')
+
+/** 报价单上这一行原来怎么写的：写法和询价单不一样（印尼语、别名）、或者标黄的行才显示，好让人一眼核对有没有对错行 */
+export function SrcLine({ it, name, doubt }: { it?: AiQuoteItem; name: string; doubt?: string[] }) {
+  if (!it?.src || (!doubt?.length && same(it.src) === same(name))) return null
+  return (
+    <div style={{ fontSize: 12, lineHeight: 1.5, color: '#8c8c8c' }}>
+      报价单上写的：{[it.src, [it.src_qty, it.src_unit].filter(Boolean).join(' '), it.src_price && `单价 ${it.src_price}`].filter(Boolean).join(' · ')}
+    </div>
   )
 }
 
