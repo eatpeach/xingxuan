@@ -160,6 +160,18 @@ $o = _aiMergeListReads($L([['灯', '', '?', '个']]), null);
 $eq('数量看不清 → 先填 1 并标出来', [$o[0]['qty'], $has($o[0]['doubt'], '没认出数量')], [1.0, true]);
 $eq('「35 个」写在一格里也能拆', [$L([['插座', '', '35 个', '']])[0]['qty'], $L([['插座', '', '35 个', '']])[0]['unit']], [35.0, '个']);
 
+echo "\n8b. 几页的资料：第 1 页的行又抄了一遍\n";
+$pg = fn (int $from, int $to) => array_map(fn ($i) => ['n' => "货品{$i}", 's' => "{$i}mm", 'q' => (string) ($i * 10), 'p' => $i . '.500'], range($from, $to));
+$p1 = ['rows_seen' => 10, 'items' => $pg(1, 10)];
+$names = fn (?array $p) => array_column($p['items'], 'n');
+$o = _aiDropRepeated($p1, ['rows_seen' => 16, 'items' => array_merge($pg(1, 10), $pg(11, 16))]);
+$eq('抄重的一段去掉，行数也改过来', [$names($o), $o['rows_seen']], [$names(['items' => $pg(11, 16)]), 6]);
+$blur = $pg(1, 10); $blur[3]['q'] = '48'; $blur[6]['p'] = '7.600'; $blur[8]['n'] = '货晶9';
+$eq('图糊、有几个字不一样，照样认得出是抄重了', $names(_aiDropRepeated($p1, ['items' => array_merge($blur, $pg(11, 16))])), $names(['items' => $pg(11, 16)]));
+$o = ['rows_seen' => 7, 'items' => array_merge([$p1['items'][0]], $pg(11, 16))];
+$eq('只有一行和第 1 页一样（真有两行一样的货）→ 不动', _aiDropRepeated($p1, $o), $o);
+$eq('没读出来的页不动', [_aiDropRepeated($p1, null), _aiDropRepeated(null, $o)], [null, $o]);
+
 echo "\n9. 按模型配参数\n";
 $img = [['role' => 'user', 'content' => [['type' => 'image_url', 'image_url' => ['url' => 'data:x']]]]];
 $p = _aiBuildPayload(AI_READ_MODEL, $img);

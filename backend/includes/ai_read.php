@@ -228,6 +228,38 @@ function _aiJobJson(array $job): ?array
 }
 
 /**
+ * 后面几页是带着第 1 页一起给 AI 看的（好让它知道哪一列是单价），它有时会把第 1 页的行又抄一遍，
+ * 合计就多出一截、行数也对不上（20261230 用两页的 PDF 试出来的）。
+ * 抄重的总在最前面、顺序也一样：开头这些行有一半以上和第 1 页同一位置的对得上，就把这一段去掉。
+ */
+function _aiDropRepeated(?array $first, ?array $page): ?array
+{
+    $a = array_values(array_filter((array) ($first['items'] ?? []), 'is_array'));
+    $b = array_values(array_filter((array) ($page['items'] ?? []), 'is_array'));
+    if (!$a || !$b) return $page;
+    $dig = fn ($v) => preg_replace('/\D/', '', is_scalar($v) ? (string) $v : '');
+    $same = function (array $x, array $y) use ($dig): bool {
+        $n = _mtNorm(($x['n'] ?? '') . ($x['s'] ?? '')) === _mtNorm(($y['n'] ?? '') . ($y['s'] ?? '')) ? 1 : 0;
+        foreach (['q', 'p'] as $k) if ($dig($x[$k] ?? '') !== '' && $dig($x[$k] ?? '') === $dig($y[$k] ?? '')) $n++;
+        return $n >= 2;      // 品名规格、数量、单价三样里两样一样：图糊的时候两次读出来的字会差一点
+    };
+    $hit = 0;
+    $last = -1;
+    foreach (array_slice($b, 0, count($a) + 2) as $i => $x) {
+        foreach (array_slice($a, max(0, $i - 2), 5) as $y) {
+            if (!$same($x, $y)) continue;
+            $hit++;
+            $last = $i;
+            break;
+        }
+    }
+    if ($hit * 2 < count($a)) return $page;
+    $page['items'] = array_slice($b, $last + 1);
+    $page['rows_seen'] = max(count($page['items']), (int) ($page['rows_seen'] ?? 0) - $last - 1);
+    return $page;
+}
+
+/**
  * 读一份资料（几页图 / 一段文字）。每页单独问、同时问，所以页数多也不会更慢；图片再让复核模型独立读一遍。
  *
  * @param array $pages  每页的内容：图片传 ['image' => dataUrl]，文字传 ['text' => '…']
@@ -245,9 +277,9 @@ function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $
             if (!empty($pg['text'])) $c[] = ['type' => 'text', 'text' => $pg['text']];
             if ($n > 1 && $k > 0) {
                 // 后面几页常常没有表头，把第一页一起给它看，才知道哪一列是单价
-                $c[] = ['type' => 'text', 'text' => "这份资料一共 {$n} 张图。下面第一张是第 1 页，**只用来看表头是哪几列，不要抄它的行**："];
+                $c[] = ['type' => 'text', 'text' => "这份资料一共 {$n} 张图。下面第一张是第 1 页，**只用来看表头是哪几列。它的行已经有人抄过了，再抄就重复了，一行都不要抄**："];
                 $c[] = ['type' => 'image_url', 'image_url' => ['url' => $pages[0]['image']]];
-                $c[] = ['type' => 'text', 'text' => '下面这张是第 ' . ($k + 1) . ' 页，把**这一页**上的行全部抄下来：'];
+                $c[] = ['type' => 'text', 'text' => '下面这张才是要抄的第 ' . ($k + 1) . ' 页，只抄**这一张图**上的行，全部抄下来（rows_seen 也只数这一张的）：'];
             } elseif ($n > 1) {
                 $c[] = ['type' => 'text', 'text' => "这份资料一共 {$n} 张图，这是第 1 页，只抄这一页上的行："];
             }
@@ -280,6 +312,10 @@ function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $
         } elseif ($err === '') {
             $err = $res[$k]['ok'] ? '这份资料太长，AI 一次没写完。请分成两次截图 / 上传' : $res[$k]['msg'];
         }
+    }
+    for ($k = 1; $k < $n; $k++) {
+        $main[$k] = _aiDropRepeated($main[0], $main[$k]);
+        if ($chk !== null) $chk[$k] = _aiDropRepeated($chk[0] ?? $main[0], $chk[$k]);
     }
     $usage = ['in' => 0, 'out' => 0];
     foreach ($res as $r) {
