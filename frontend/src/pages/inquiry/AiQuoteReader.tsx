@@ -151,7 +151,7 @@ export default function AiQuoteReader({
             const f = pastedFile(e)
             if (f) readFile(f)
           }}
-          placeholder={'在这里直接粘贴：微信里复制的图片、截图（Ctrl+V 后自动识别），或者供应商发的文字、从 Excel 复制的表格'}
+          placeholder={'在这里直接粘贴：微信里复制的图片、截图（Ctrl+V 后自动识别），或者供应商发的文字、从 Excel 复制的表格。有 Excel / PDF 就直接传文件，比拍照准'}
           style={{ marginTop: 8 }}
         />
         {text.trim() !== '' && (

@@ -140,7 +140,7 @@ export default function PublicQuotePage() {
     setAiUploading(true)
     try {
       const fd = new FormData()
-      // 小图放大、长图切段再传，认得准（见 utils/aiImage.ts）
+      // 长图切段、相机原图缩小再传（见 utils/aiImage.ts）
       const { prepareForReading } = await import('../utils/aiImage')
       ;(await prepareForReading(file)).forEach((f, i) => fd.append(i === 0 ? 'file' : `file_${i + 1}`, f))
       fd.append('token', token!)

@@ -161,7 +161,7 @@ export async function convertPdfToImageIfNeeded(file: File): Promise<File> {
  * 每页只剩 289px 宽，字全糊了 —— 这就是「PDF/表格识别经常漏行」的主因。
  * 一页一张分开传，每页都保住原分辨率。
  *
- * 图片先整理（小图放大、长图切段，见 aiImage.ts）；Excel / 文字文件原样返回。调用方一套代码走到底。
+ * 图片先整理（长图切段、相机原图缩小，见 aiImage.ts）；Excel / 文字文件原样返回。调用方一套代码走到底。
  */
 export async function pdfToImageFiles(file: File, maxPages = 6): Promise<File[]> {
   if (!isPdfFile(file)) return prepareForReading(file)

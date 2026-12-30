@@ -18,12 +18,20 @@
  * 测试：backend/tests/ai_read_test.php（纯函数，不联网）
  */
 
-/** 识别用的模型。系统设置「识别模型」留空时用它；以后出了更好的，改这一行就行（参数差别见 _aiBuildPayload） */
-const AI_READ_MODEL = 'gpt-6.3-astra';
+/**
+ * 识别用的模型。系统设置「识别模型」留空时用它；以后出了更好的，改这一行就行（参数差别见 _aiBuildPayload）。
+ *
+ * 为什么主读不是最贵的 gpt-6.3-astra：20261230 在线上拿 5 张编的单子（112 行）比过认错的处数 ——
+ *   普通手机照片：sol 1 处、astra 1 处，不是同一处；
+ *   很糊的小图：sol 10～16 处、astra 16～19 处、gpt-6.1-terra 20 处、gpt-5.4 54 处。
+ * 抄字这件事 sol 更稳，想得更久（:medium）、图放大、锐化都没有用。astra 错的地方和 sol 不一样，正好拿来复核。
+ * 换模型以后照这个办法再比一次，别只看名气和价钱。
+ */
+const AI_READ_MODEL = 'gpt-6.2-sol';
 /** 复核用的模型：另一个模型独立再读一遍。和上面同一个就没有复核的意义了 */
-const AI_CHECK_MODEL = 'gpt-6.2-sol';
+const AI_CHECK_MODEL = 'gpt-6.3-astra';
 /** 想用的模型账号没开通 / 太忙时，依次往下换。换了会告诉前端 */
-const AI_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-5.4', 'gpt-4o', 'gpt-4o-mini'];
+const AI_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-terra', 'gpt-5.4', 'gpt-4o', 'gpt-4o-mini'];
 /** 一次识别最多花多少秒。网站服务器一般到 100 秒就掐断，留点余地 */
 const AI_READ_BUDGET = 88;
 /** 第一遍已经回来了，复核最多再等多少秒 */
@@ -708,6 +716,9 @@ function _aiCheckQuoteRows(array $rows, array $catalog, array $doubts, array $me
     }
     if ($freight > 0) $notes[] = '报价单上另外写了运费 ' . $sym . $fmt($freight) . '，没有算进下面的单价';
     if ($otherCur !== '') array_unshift($notes, "报价单写的是{$otherCur}，这张单的成本价是" . ($cn[$cur] ?? $cur) . '，要先换算再保存');
+    // 两遍读出来的数字不一样 = 这张图到了看不清的边上：两遍也可能一起看错，那种行标不出来，要提醒整张对一遍
+    $fuzzy = count(array_filter($doubts, fn ($ds) => (bool) preg_grep('/^两遍读的单价不一样.*看一眼原图|^两遍里只有一遍看清了单价/u', $ds)));
+    if ($fuzzy) $notes[] = "两遍读出来有 {$fuzzy} 行单价不一样，说明这张图不够清楚，没标黄的行也对一眼。有原图、PDF 或 Excel 就传那个";
     $missing = array_values(array_filter($catalog, fn ($c) => !isset($seen[(int) $c['id']])));
     $rowsSeen = (int) ($meta['rows_seen'] ?? 0);
     if ($missing) {

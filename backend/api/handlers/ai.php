@@ -1064,6 +1064,8 @@ function _aiReadList(PDO $pdo, array $cfg, array $pages, string $hint = ''): arr
             'qty' => $r['qty'], 'unit' => _aiNormalizeUnit($r['unit']), 'doubt' => $r['doubt'],
         ];
     }
+    $fuzzy = count(array_filter($items, fn ($x) => (bool) preg_grep('/^数量两遍读的不一样|^两遍里只有一遍看清了数量|^没认出数量/u', $x['doubt'])));
+    if ($fuzzy && isset($pages[0]['image'])) $notes[] = "有 {$fuzzy} 行数量两遍读的不一样或没看清，说明这张图不够清楚，没标黄的行也对一眼。有原图、PDF 或 Excel 就传那个";
     return [
         'items' => $items,
         'remark' => implode('；', $remarks),

@@ -88,6 +88,12 @@ $eq('总价一分不差 → 单价那点疑问放下，单位的还留着', [iss
 $m = $three; $m[1]['p'] = '18.700'; $c = $three; $c[1]['a'] = '11.594.000';
 $o = $chk($A($m), $A($c));
 $eq('第二遍的单价和金额对得上 → 用第二遍的，并说明', [$o['items'][1]['supplier_price'], $has($o['doubts'][12], '和金额对得上')], [187000.0, true]);
+$np = array_map(function ($x) { unset($x['a']); return $x; }, $three);
+$m = $np; $m[1]['p'] = '137.000';
+$o = $chk($A($m), $A($np));
+$eq('没有金额可以验算、两遍单价不一样 → 提醒整张图不够清楚', $has($o['notes'], '这张图不够清楚'), true);
+$o = $chk($A($np), $A($np));
+$eq('两遍一样 → 不提醒', [$o['doubts'], $o['notes']], [[], []]);
 $o = $chk($A(array_slice($three, 0, 2)), $A($three));
 $eq('第一遍漏的行，第二遍有 → 补进来并标出来', [count($o['items']), $has($o['doubts'][13] ?? [], '只有一遍对上')], [3, true]);
 
