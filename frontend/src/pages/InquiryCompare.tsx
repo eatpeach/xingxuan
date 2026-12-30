@@ -25,6 +25,7 @@ import {
 import { ArrowLeftOutlined, InfoCircleOutlined, SaveOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { api } from '../api'
+import AiQuoteReader, { DoubtLine, confirmDoubts, type AiQuoteResult } from './inquiry/AiQuoteReader'
 import { DragHandle, OrderNoInput, dndStyles, reorder, useRowDnd } from '../utils/rowDnd'
 import { freightCharged } from '../utils/freight'
 import type { FreightMode } from '../utils/freight'
@@ -834,10 +835,10 @@ export default function InquiryComparePage({
                 setAssignFor(none)
               }}
             >
-              指定供应商（可全选 / 单选货品）
+              指定供应商 / 填成本价（可识别报价单）
             </Button>
             <span style={{ marginLeft: 10, fontSize: 12, color: '#8c8c8c' }}>
-              后加的货品没有供应商报价、或一张清单要分给几家时用：选供应商 → 勾货品 → 填成本价
+              选供应商 → 把他发的报价单粘贴进来自动填成本价（也可以手填）→ 保存。一张清单可以分给几家
             </span>
           </div>
           <AssignSupplierModal
@@ -974,6 +975,8 @@ function AssignSupplierModal({
   const [selected, setSelected] = useState<number[]>([])
   const [prices, setPrices] = useState<Record<number, number | null>>({})
   const [leads, setLeads] = useState<Record<number, string>>({})
+  /** AI 识别拿不准的行（标黄），自己改过单价或点了「看过了」就去掉 */
+  const [doubts, setDoubts] = useState<Record<number, string[]>>({})
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -985,6 +988,7 @@ function AssignSupplierModal({
     for (const r of rows) init[r.inquiry_item_id] = Number(lines[r.inquiry_item_id]?.cost_price) || null
     setPrices(init)
     setLeads({})
+    setDoubts({})
     api
       .get('listSuppliers', { page: 1, page_size: 5000 })
       .then((r) => setSuppliers((r.items || []).map((x: any) => ({ label: `${x.name}${x.code ? ` [${x.code}]` : ''}`, value: x.id }))))
@@ -1013,11 +1017,29 @@ function AssignSupplierModal({
     })
   }
 
-  const submit = async () => {
+  /** 识别结果填进来：认出单价的行自动勾上，没认出的照旧自己填（20261230） */
+  const applyAi = (res: AiQuoteResult) => {
+    const got = res.items.filter((it) => it.supplier_price > 0)
+    setPrices((p) => ({ ...p, ...Object.fromEntries(got.map((it) => [it.inquiry_item_id, Number(it.supplier_price)])) }))
+    setLeads((p) => ({ ...p, ...Object.fromEntries(got.filter((it) => it.lead_time).map((it) => [it.inquiry_item_id, it.lead_time])) }))
+    setSelected((p) => Array.from(new Set([...p, ...got.map((it) => it.inquiry_item_id)])))
+    setDoubts(res.doubts)
+  }
+  const seen = (id: number) =>
+    setDoubts((d) => {
+      const { [id]: _gone, ...rest } = d
+      return rest
+    })
+
+  const submit = () => {
     if (!supplierId) return message.warning('请选择供应商')
     if (!selected.length) return message.warning('请至少勾选一行货品')
     const noPrice = rows.find((r) => selected.includes(r.inquiry_item_id) && !(Number(prices[r.inquiry_item_id]) > 0))
     if (noPrice) return message.warning(`「${noPrice.product_name}」还没填成本价`)
+    confirmDoubts(selected.filter((id) => doubts[id]?.length).length, save)
+  }
+
+  const save = async () => {
     setSaving(true)
     try {
       const priced: Record<number, { price: number; lead_time: string }> = {}
@@ -1068,12 +1090,14 @@ function AssignSupplierModal({
         <div style={{ fontSize: 12, color: '#8c8c8c' }}>
           勾选要给这家的货品（表头的方框可以全选），填上这家的成本价。没勾的行不受影响，可以再指定给别家。
         </div>
+        <AiQuoteReader inquiryId={inquiryId} onRead={applyAi} rows={2} />
         <Table
           size="small"
           rowKey="inquiry_item_id"
           pagination={false}
           scroll={{ y: 380 }}
           dataSource={rows}
+          rowClassName={(r: Row) => (doubts[r.inquiry_item_id]?.length ? 'ai-doubt' : '')}
           rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys as number[]) }}
           columns={[
             { title: '#', width: 44, render: (_: any, __: any, i: number) => i + 1 },
@@ -1085,6 +1109,7 @@ function AssignSupplierModal({
                   <div style={{ fontSize: 12, color: '#999' }}>
                     {[r.spec, `${Number(lines[r.inquiry_item_id]?.qty ?? r.qty).toLocaleString()} ${r.unit}`].filter(Boolean).join(' · ')}
                   </div>
+                  <DoubtLine doubt={doubts[r.inquiry_item_id]} onSeen={() => seen(r.inquiry_item_id)} />
                 </div>
               ),
             },
@@ -1116,7 +1141,10 @@ function AssignSupplierModal({
                   value={prices[r.inquiry_item_id] ?? undefined}
                   formatter={(v) => `${v ?? ''}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
                   parser={(v) => Number(String(v || '').replace(/,/g, '')) as any}
-                  onChange={(v) => setPrices((p) => ({ ...p, [r.inquiry_item_id]: v == null ? null : Number(v) }))}
+                  onChange={(v) => {
+                    setPrices((p) => ({ ...p, [r.inquiry_item_id]: v == null ? null : Number(v) }))
+                    if (doubts[r.inquiry_item_id]) seen(r.inquiry_item_id)
+                  }}
                 />
               ),
             },

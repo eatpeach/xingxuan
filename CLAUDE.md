@@ -93,8 +93,7 @@
 - **前端**：Vite + React 18 + TypeScript + Ant Design Pro 组件（`@ant-design/pro-components`）
   + axios + react-router-dom v6（BrowserRouter）
 - **PDF**：前端 `html2canvas` + `jspdf`，纯浏览器端生成，服务端不装任何 PDF 组件
-- **AI**：OpenAI，模型可在系统设置配（`ai.openai.model`，默认 `gpt-4o-mini`），
-  用于解析客户自由格式询价文本、解析供应商报价、供应商门户批量解析商品
+- **AI**：OpenAI。识别（客户清单、供应商报价单、商品表）用 `includes/ai_read.php` 里的 `AI_READ_MODEL`，翻译文案用系统设置的 `ai.openai.model`，见 H 节第 16 条
 - **部署**：宝塔面板 + nginx，前端 dist **进 git 仓库**（服务器不需要 Node，不需要 build）
 
 ## 目录
@@ -711,6 +710,18 @@ git push
 - 🔴 只认写死的那一个来源（`PAGE`），别的网站发来的消息一律不理；只放行 `READ` / `WRITE` 名单里的 action。能写的只有：建商机、给**这个小窗刚建的**商机派供应商和生成报价草稿、新建送货单、加一行进线。
 - 🔴 名单里不许加：发送给客户、确认到账、作废、删除、改旧单、改权限、改设置。权限照旧由后端按账号管，这里不多给。
 - 改了上面这些 action 的参数或返回，记得这里也在用。拿掉：删 `frontend/public/staff-bridge.html` 和 `frontend/dist/staff-bridge.html` 即可。
+
+**16. AI 识别（12-30 重做）**：规则都在 `backend/includes/ai_read.php`（文件头必读），接口在 `handlers/ai.php`；页面 `pages/inquiry/AiQuoteReader.tsx`、`utils/aiImage.ts`。
+- 起因：同事填成本价，单位「个」认成「米」、单价认错。线上实测（编的 24 行报价单）：拍照的图单价只对 2 行。三个原因：设置里一直存着 2024 年的 `gpt-4o-mini`；
+  那一代模型收图先把短边压到 768 像素；印尼写法 `12.500` 在表格直读里被当成 12.5。
+- 识别用的模型写在 `AI_READ_MODEL`，系统设置「识别模型」留空就用它。**以后出了更好的模型改这一行**，参数差别由 `_aiBuildPayload()` 处理；账号没开通时按 `AI_FALLBACK_MODELS` 往下换，并告诉前端。
+  不要再让识别跟着「文字模型」走：那个是翻译用的便宜模型。
+- 图片让 `AI_CHECK_MODEL` 独立再读一遍（同时发）。两遍不一样、单价 × 数量 ≠ 金额、单位口径不同、数量和询价不同、单价小得离谱的行，都放进 `doubts`，页面标黄，保存前再问一句。
+  🔴 AI 不可能次次对，**拿不准的行必须标出来**，别为了界面清爽把核对去掉。
+- 🔴 数字、单位让 AI 照抄原文，换算只走 `_aiNum()` / `_aiQty()`（印尼盾 `12.500` = 12500，人民币 `12.500` = 12.5）。别处不要自己 `(float)` 报价单上的数。
+- 上传前页面先整理图片：小图放大、长截图切段（切口找空白处）、相机原图缩小。多张图每张单独问、同时问，后面几张会带上第一张当表头。
+- 识别只返回结果，不落库；三个入口：新建商机（客户清单）、「代录入报价」、「指定供应商」（成本价）。每次用了什么模型、几秒、标黄几行，记在 `op_logs`。
+- 测试 `backend/tests/ai_read_test.php`、`frontend/tests/aiImage.test.ts`（都不联网）。换模型以后要拿几张编的报价单在线上实际识别一遍再说好不好。
 
 ### F. 数据操作规范
 

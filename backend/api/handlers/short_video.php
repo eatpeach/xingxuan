@@ -149,29 +149,10 @@ function handle_aiGeneratePlatformCopy(PDO $pdo, array $input, array $user): voi
         . "- Instagram instagram：英文文案，hashtag 5-10 个，可加 1-2 个 emoji";
 
     $userText = "标题：{$title}\n描述：{$desc}";
-    $body = json_encode([
-        'model' => $cfg['model'],
-        'messages' => [
-            ['role' => 'system', 'content' => $sys],
-            ['role' => 'user', 'content' => $userText],
-        ],
-        'response_format' => ['type' => 'json_object'],
-        'temperature' => 0.7,
-    ], JSON_UNESCAPED_UNICODE);
-
-    $ch = curl_init($cfg['endpoint']);
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_POST => true,
-        CURLOPT_POSTFIELDS => $body,
-        CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Authorization: Bearer ' . $cfg['api_key']],
-        CURLOPT_TIMEOUT => 60,
-    ]);
-    $resp = curl_exec($ch);
-    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-    if ($code !== 200) jsonError('AI 调用失败 HTTP ' . $code, 500);
-    $data = json_decode((string) $resp, true);
+    $data = _aiCallOpenAI($cfg, [
+        ['role' => 'system', 'content' => $sys],
+        ['role' => 'user', 'content' => $userText],
+    ], ['temperature' => 0.7, 'timeout' => 60]);
     $content = (string) ($data['choices'][0]['message']['content'] ?? '');
     $parsed = json_decode($content, true);
     if (!is_array($parsed)) jsonError('AI 返回异常', 500);

@@ -353,7 +353,7 @@ function handle_convertSupplierQuote(PDO $pdo, array $input, array $user): void
         $resp = _aiCallOpenAI($cfg, [
             ['role' => 'system', 'content' => $sysPrompt],
             ['role' => 'user', 'content' => "供应商粘贴的报价文本：\n{$text}"],
-        ]);
+        ], ['model' => $cfg['vision_model']]);
     } elseif ($isImage) {
         $bin = file_get_contents($f['tmp_name']);
         $dataUrl = 'data:' . $mime . ';base64,' . base64_encode($bin);
@@ -363,7 +363,7 @@ function handle_convertSupplierQuote(PDO $pdo, array $input, array $user): void
                 ['type' => 'text', 'text' => '请识别这张供应商报价单'],
                 ['type' => 'image_url', 'image_url' => ['url' => $dataUrl, 'detail' => 'high']],
             ]],
-        ]);
+        ], ['model' => $cfg['vision_model']]);
     } elseif ($isPdf) {
         // PDF：优先转图走 vision（最准确）；转图失败 fallback 文字抽取
         require_once __DIR__ . '/order.php';
@@ -377,7 +377,7 @@ function handle_convertSupplierQuote(PDO $pdo, array $input, array $user): void
             $resp = _aiCallOpenAI($cfg, [
                 ['role' => 'system', 'content' => $sysPrompt],
                 ['role' => 'user', 'content' => $content],
-            ]);
+            ], ['model' => $cfg['vision_model']]);
         } else {
             // 转图失败 → 走文字抽取
             $text = _aiReadPdfAsText($f['tmp_name']);
@@ -387,7 +387,7 @@ function handle_convertSupplierQuote(PDO $pdo, array $input, array $user): void
             $resp = _aiCallOpenAI($cfg, [
                 ['role' => 'system', 'content' => $sysPrompt],
                 ['role' => 'user', 'content' => "供应商报价单文本（PDF 抽取）：\n{$text}"],
-            ]);
+            ], ['model' => $cfg['vision_model']]);
         }
     } else {
         // Excel / CSV
@@ -397,7 +397,7 @@ function handle_convertSupplierQuote(PDO $pdo, array $input, array $user): void
         $resp = _aiCallOpenAI($cfg, [
             ['role' => 'system', 'content' => $sysPrompt],
             ['role' => 'user', 'content' => "供应商报价单文本：\n{$text}"],
-        ]);
+        ], ['model' => $cfg['vision_model']]);
     }
 
     $content = (string) ($resp['choices'][0]['message']['content'] ?? '');

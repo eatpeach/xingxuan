@@ -3,6 +3,7 @@ import { Button, Modal, Spin, Table, Tooltip, Upload, message } from 'antd'
 import type { UploadProps } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { CameraOutlined } from '@ant-design/icons'
+import { prepareForReading } from '../../utils/aiImage'
 import { api } from '../../api'
 import type { ParsedItem } from './types'
 import { formatPrice } from './types'
@@ -35,7 +36,9 @@ export default function AiParseModal({ open, onClose, onDone }: Props) {
     setParsing(true)
     try {
       const fd = new FormData()
-      fd.append('file', file as File)
+      // 小图放大再传，认得准；这个接口一次只收一张，长图照原样传
+      const parts = await prepareForReading(file as File)
+      fd.append('file', parts.length === 1 ? parts[0] : (file as File))
       const r = await api.upload('vendorAiParseProducts', fd)
       const list: ParsedItem[] = r.items || []
       if (!list.length) {

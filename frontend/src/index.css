@@ -955,3 +955,6 @@ html, body, #root {
     padding: 40px 28px;
   }
 }
+
+/* AI 识别拿不准的行标黄（20261230）。勾选中的行 antd 会给格子单独上色，所以要写到 td 上 */
+.ai-doubt > td.ant-table-cell { background: #fffbe6 !important; }

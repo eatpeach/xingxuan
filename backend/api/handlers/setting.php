@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../../includes/ai_read.php';   // 说明里要写现在用的识别模型
+
 const SETTING_KEYS = [
     'hide_supplier_brand_default' => '客户报价单默认隐藏供应商品牌型号',
     'company_name'                => '对外公司抬头',
@@ -14,9 +16,10 @@ const SETTING_KEYS = [
     'bank_account_no'             => '银行账号',
     'bank_account_name'           => '账户名',
     'bank_swift'                  => 'SWIFT 代码（可选，跨境付款用）',
-    'ai.openai.api_key'           => 'OpenAI API Key（用于 AI 解析询价文本）',
-    'ai.openai.model'             => '文本解析模型（默认 gpt-4o；gpt-4o-mini 便宜但读表格会漏行）',
-    'ai.openai.vision_model'      => '图片/扫描件识别模型（留空 = 跟随上面；表格截图建议 gpt-4o）',
+    'ai.openai.api_key'           => 'OpenAI API Key（AI 识别、翻译都用它，按用量从 OpenAI 账户扣钱）',
+    'ai.openai.vision_model'      => '识别模型：认图片、供应商报价单、客户清单。留空 = 用系统里最好的（现在是 ' . AI_READ_MODEL . '），一般不用填',
+    'ai.openai.check_model'       => '复核模型：同一张图再读一遍，两遍不一样的行标黄。留空 = ' . AI_CHECK_MODEL . '，填 off = 不复核',
+    'ai.openai.model'             => '文字模型：翻译、文案这类小活用，认报价单不用它',
     'ai.term_corrections'         => 'AI 品名纠错表（每行一条：错写=正确写法，如 坚骨=竖骨。留空用内置默认表）',
     'lead.overdue_days'           => '进线客户超时天数（红色待办卡住几天算超时，默认 1）',
     'wecom.webhook_url'           => '企业微信群机器人地址（群设置→群机器人→添加→复制 Webhook 地址，粘贴到这里）',

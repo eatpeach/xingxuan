@@ -43,25 +43,8 @@ import QuoteFreightButton, { freightTagText } from './inquiry/QuoteFreight'
 import { ItemTranslateButton } from './inquiry/ItemTranslate'
 import { ProfitCell, QuoteCostingPanel } from './inquiry/QuoteCosting'
 import DeliveryTracking, { TrackLinkBox } from './inquiry/DeliveryTracking'
-
-/**
- * 从粘贴事件里取文件（20261126）：微信 / 截图工具复制的图片、从文件夹复制的 PDF / Excel 都算。
- * 取到就拦住默认粘贴并返回文件；只是普通文字则返回 null，照常粘进文本框。
- */
-function pastedFile(e: React.ClipboardEvent): File | null {
-  const cd = e.clipboardData
-  const items = Array.from(cd?.items || [])
-  // 从 Excel / Word 复制表格时，剪贴板里既有文字又带一张表格截图 —— 这种按文字处理，别当成图片去识别
-  const types = Array.from(cd?.types || [])
-  if ((cd?.getData('text/plain') || '').trim() && (types.includes('text/html') || types.includes('text/rtf'))) return null
-  const it = items.find((x) => x.kind === 'file')
-  const f = it?.getAsFile()
-  if (!f) return null
-  e.preventDefault()
-  // 截图粘贴进来文件名都是 image.png，补个时间免得看不出是哪张
-  const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
-  return f.name && f.name !== 'image.png' ? f : new File([f], `粘贴的图片-${Date.now()}.${ext}`, { type: f.type })
-}
+import AiQuoteReader, { DoubtLine, PicLink, confirmDoubts, type AiQuoteResult } from './inquiry/AiQuoteReader'
+import { pastedFile } from '../utils/pastedFile'
 
 function fmtAmt(cur: string, n: number): string {
   if (cur === 'CNY') return `¥${Math.round(n).toLocaleString()}`
@@ -576,9 +559,6 @@ function NewInquiry({
     if (!res.items || res.items.length === 0) {
       message.warning('AI 没识别到产品行，请检查内容或直接手填')
     } else {
-      // AI 会自己报「我数到几行」。跟实际给出的行数对不上就明说，
-      // 别让人以为识别完整、直接拿去派单
-      const seen = Number(res.rows_seen || 0)
       const got = res.items.length
       if (res.mode === 'table') {
         // 表格是逐行直读的，行数就是表里的行数，不存在漏行，不用再吓唬人去核对
@@ -586,26 +566,17 @@ function NewInquiry({
         if (res.image_count > 0) {
           message.success(`表里的 ${res.image_count} 张需求图已一并保留，派单时会同步给供应商`, 5)
         }
-      } else if (seen > got) {
-        message.warning({
-          content: `AI 数到 ${seen} 行，但只提取出 ${got} 行，可能有遗漏 —— 请对着原件核一遍再用`,
-          duration: 6,
-        })
+      } else if (res.doubt_rows > 0) {
+        message.warning(`认出 ${got} 行，其中 ${res.doubt_rows} 行拿不准，下面标黄了，对着原件看一眼`, 6)
       } else {
-        message.success(`AI 识别到 ${got} 行产品${res.retried ? '（补漏后）' : ''}`)
+        message.success(`认出 ${got} 行${res.info?.check_model ? '，两个模型各读一遍，读出来的一样' : ''}`)
       }
       if (res.fallback_model) {
-        message.warning(`配置的模型不可用，本次用 ${res.fallback_model} 识别，准确率会低一些`, 5)
+        message.warning(`最好的模型这次没用上，改用 ${res.fallback_model} 识别的，多核对一眼`, 5)
       }
+      // 漏行、哪一页没读出来，这种要一直说到人看见
+      for (const n of (res.notes || []) as string[]) message.warning(n, 12)
       // 纠正过的字要明说，不能闷声改数据 —— 万一是客户真写了那个字，得让人看得见
-      // 数量被纠正过的行要单独、醒目地提 —— 数量错了是会照着下单的
-      const qw: string[] = res.qty_warnings || []
-      if (qw.length > 0) {
-        message.warning({
-          content: `有 ${qw.length} 行的数量已按「数量列」纠正：${qw.slice(0, 2).join('；')}${qw.length > 2 ? ' 等' : ''}`,
-          duration: 12,
-        })
-      }
       const corr: string[] = res.corrections || []
       if (corr.length > 0) {
         message.info({
@@ -640,8 +611,11 @@ function NewInquiry({
     }
   }
 
+  /** 刚识别的那张图，标黄的行可以点开对着看 */
+  const [aiPic, setAiPic] = useState('')
   const aiParseFile = async (file: File) => {
     setAiParsing(true)
+    setAiPic(file.type.startsWith('image/') ? URL.createObjectURL(file) : '')
     try {
       const fd = new FormData()
       // PDF 逐页转图分别上传（file / file_2 …）。以前拼成一张长图，
@@ -659,8 +633,9 @@ function NewInquiry({
     }
   }
 
+  // 改过的行就算看过了，不再标黄
   const updateItem = (idx: number, patch: any) =>
-    setParsedItems((p) => p.map((x, i) => (i === idx ? { ...x, ...patch } : x)))
+    setParsedItems((p) => p.map((x, i) => (i === idx ? { ...x, doubt: [], ...patch } : x)))
 
   const removeItem = (idx: number) =>
     setParsedItems((p) => p.filter((_, i) => i !== idx))
@@ -672,12 +647,24 @@ function NewInquiry({
     try {
       const v = await form.validateFields(['customer_id', 'title'])
       const items = parsedItems
-        .map((it, i) => ({ ...it, line_no: i + 1 }))
+        .map(({ doubt: _doubt, ...it }, i) => ({ ...it, line_no: i + 1 }))
         .filter((it) => it.product_name && Number(it.qty) > 0)
       if (items.length === 0) {
         message.warning('至少要有一行有效产品')
         return
       }
+      const unseen = parsedItems.filter((it) => it.doubt?.length).length
+      if (unseen > 0 && !(await new Promise<boolean>((ok) => {
+        Modal.confirm({
+          title: `还有 ${unseen} 行标黄的没看过`,
+          content: '这些行 AI 拿不准，数量、单位可能是错的。对着原件看一眼再创建。',
+          okText: '看过了，创建',
+          cancelText: '再看看',
+          zIndex: 10010,
+          onOk: () => ok(true),
+          onCancel: () => ok(false),
+        })
+      }))) return
       setSubmitting(true)
       await api.post('createInquiry', {
         ...v,
@@ -694,6 +681,7 @@ function NewInquiry({
       setOpen(false)
       setParsedItems([])
       setAiText('')
+      setAiPic('')
       setCurrency('IDR')
       setTaxRate(11)
       setPriceIncl(false)
@@ -833,18 +821,19 @@ function NewInquiry({
                   </Button>
                 </Upload>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  需要先在「系统设置」配置 OpenAI API Key
+                  {aiParsing ? '图片由两个模型各读一遍，一般要半分钟左右' : '图片认不准的行会标黄'}
                 </Typography.Text>
               </Space>
             </div>
           </Form.Item>
 
-          <Form.Item label={`询价明细（${parsedItems.length} 行）`}>
+          <Form.Item label={<span>{`询价明细（${parsedItems.length} 行）`}{parsedItems.length > 0 && <span style={{ marginLeft: 10 }}><PicLink url={aiPic} /></span>}</span>}>
             <Table
               size="small"
               rowKey={(_, idx) => String(idx)}
               dataSource={parsedItems}
               pagination={false}
+              rowClassName={(r: any) => (r.doubt?.length ? 'ai-doubt' : '')}
               locale={{ emptyText: '点击上方"AI 解析为明细"，或下方"添加一行"手动填写' }}
               columns={[
                 { title: '#', width: 40, render: (_, _r, idx) => idx + 1 },
@@ -861,11 +850,14 @@ function NewInquiry({
                   title: '产品名',
                   width: 200,
                   render: (_, r: any, idx) => (
-                    <Input
-                      size="small"
-                      value={r.product_name}
-                      onChange={(e) => updateItem(idx, { product_name: e.target.value })}
-                    />
+                    <>
+                      <Input
+                        size="small"
+                        value={r.product_name}
+                        onChange={(e) => updateItem(idx, { product_name: e.target.value })}
+                      />
+                      <DoubtLine doubt={r.doubt} onSeen={() => updateItem(idx, {})} />
+                    </>
                   ),
                 },
                 {
@@ -2294,24 +2286,12 @@ function InternalQuoteEntry({
   const [remark, setRemark] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [existingQuote, setExistingQuote] = useState<any>(null)
-  const [aiBusy, setAiBusy] = useState(false)
-  /** AI 识别后自动核对出来的疑点：一直挂在页面上，直到重新识别 */
-  const [aiWarnings, setAiWarnings] = useState<string[]>([])
-  const [aiChecked, setAiChecked] = useState<{ subtotal: number; calc: number } | null>(null)
-  const [aiText, setAiText] = useState('')
   const [leadAll, setLeadAll] = useState('')
 
-  const applyAiResult = (res: any) => {
-    const aiItems = res.items || []
-    const warns: string[] = res.warnings || []
-    setAiWarnings(warns)
-    setAiChecked(Number(res.subtotal) > 0 ? { subtotal: Number(res.subtotal), calc: Number(res.calc_total) || 0 } : null)
-    if (aiItems.length === 0) {
-      message.warning('AI 没识别到能匹配的行')
-      return
-    }
+  /** 识别结果填进表里：对上的行填单价，拿不准的行带上疑点（标黄） */
+  const applyAiResult = (res: AiQuoteResult) => {
     const map: Record<number, any> = {}
-    for (const it of aiItems) map[it.inquiry_item_id] = it
+    for (const it of res.items) map[it.inquiry_item_id] = it
     setItems((prev) =>
       prev.map((it) => {
         const m = map[it.inquiry_item_id]
@@ -2323,92 +2303,12 @@ function InternalQuoteEntry({
           supplier_price: m.supplier_price > 0 ? Number(m.supplier_price) : it.supplier_price,
           lead_time: m.lead_time || it.lead_time,
           remark: m.remark || it.remark,
+          doubt: res.doubts[it.inquiry_item_id] || [],
         }
       }),
     )
     if (res.remark) setRemark((r) => (r ? `${r}\n${res.remark}` : res.remark))
-
-    if (res.mode === 'table') {
-      // 表格路径：行数是读出来的，不是 AI 数的。这里要讲清三件事——
-      // 读到几行、对上几行、没对上的是哪几行
-      const read = Number(res.rows_read || aiItems.length)
-      const matched = aiItems.length
-      const unmatched: any[] = res.unmatched || []
-      message.success(`表格逐行直读 ${read} 行，自动对上 ${matched} 行`)
-      if (res.match_mode === 'positional') {
-        message.info('报价行数和询价行数一致但名称写法不同，已按行序一一对应，请重点核对', 6)
-      }
-      if (unmatched.length > 0) {
-        message.warning({
-          content: `有 ${unmatched.length} 行没能对上询价明细，需要手工填：`
-            + unmatched.slice(0, 5).map((u) => u.product_name).join('、')
-            + (unmatched.length > 5 ? ` 等 ${unmatched.length} 行` : ''),
-          duration: 10,
-        })
-      }
-    } else {
-      if (warns.length > 0) {
-        message.warning(`AI 识别 ${aiItems.length}/${res.total_inquiry_items || items.length} 行，自动核对发现 ${warns.length} 处疑点，见上方黄色提示`, 6)
-      } else {
-        message.success(`AI 识别 ${aiItems.length}/${res.total_inquiry_items || items.length} 行，请核对单价后保存`)
-      }
-    }
-    if (!supplierId) {
-      message.info('还没选供应商。现在选不会清掉这些单价，放心选', 5)
-    }
-  }
-
-  const aiParseText = async () => {
-    if (!aiText.trim()) {
-      message.warning('请粘贴报价文本')
-      return
-    }
-    setAiBusy(true)
-    try {
-      setAiWarnings([])
-      setAiChecked(null)
-      const fd = new FormData()
-      fd.append('text', aiText.trim())
-      fd.append('inquiry_id', String(inquiry.id))
-      const res = await api.upload('aiParseSupplierQuoteForInquiry', fd)
-      applyAiResult(res)
-    } catch (e: any) {
-      message.error(e?.response?.data?.message || e?.message || 'AI 识别失败')
-    } finally {
-      setAiBusy(false)
-    }
-  }
-
-  const aiParseFile = async (file: File) => {
-    if (file.size > 30 * 1024 * 1024) {
-      message.error('文件不能超过 30MB')
-      return false
-    }
-    setAiBusy(true)
-    try {
-      const fd = new FormData()
-      try {
-        // PDF 逐页转图分别上传，绕过服务器 poppler 依赖；
-        // 不拼长图——拼完每页会被缩到看不清（漏行的主因）
-        const { appendFilesToForm } = await import('../utils/pdfToImages')
-        const pages = await appendFilesToForm(fd, file)
-        if (pages > 1) message.info(`PDF 已转成 ${pages} 张图，逐页识别`, 1.5)
-      } catch (e: any) {
-        message.error('PDF 转图失败：' + (e?.message || ''))
-        setAiBusy(false)
-        return false
-      }
-      setAiWarnings([])
-      setAiChecked(null)
-      fd.append('inquiry_id', String(inquiry.id))
-      const res = await api.upload('aiParseSupplierQuoteForInquiry', fd)
-      applyAiResult(res)
-    } catch (e: any) {
-      message.error(e?.response?.data?.message || e.message || 'AI 识别失败')
-    } finally {
-      setAiBusy(false)
-    }
-    return false
+    if (!supplierId) message.info('还没选供应商。现在选不会清掉这些单价，放心选', 5)
   }
 
   const blankRows = () =>
@@ -2540,11 +2440,15 @@ function InternalQuoteEntry({
   }, [editSupplierId])
 
 
-  const submit = async (goQuote = false) => {
+  const submit = (goQuote = false) => {
     if (!supplierId) return message.warning('请选择供应商')
     // 只录这家能供的行：没填单价的行不算它的（一张清单可以分给几家，不必每行都填）
     const priced = items.filter((it) => Number(it.supplier_price) > 0)
     if (priced.length === 0) return message.warning('至少给一行填上单价')
+    confirmDoubts(priced.filter((it) => it.doubt?.length).length, () => save(goQuote, priced.map(({ doubt: _doubt, ...it }) => it)))
+  }
+
+  const save = async (goQuote: boolean, priced: any[]) => {
     setSubmitting(true)
     try {
       await api.post('internalSubmitQuote', {
@@ -2628,74 +2532,7 @@ function InternalQuoteEntry({
             )}
           </div>
 
-          <div style={{ background: '#f0f5ff', padding: 12, borderRadius: 6, borderLeft: '3px solid #1d57e0' }}>
-            <Typography.Text strong style={{ color: '#1d57e0' }}>AI 识别供应商报价单</Typography.Text>
-            <span style={{ marginLeft: 8, color: '#8c8c8c', fontSize: 12 }}>
-              自动按产品名+规格匹配询价行，填进下方单价
-            </span>
-            <div style={{ marginTop: 8 }}>
-              <Upload
-                accept="image/*,.pdf,.xlsx,.csv,.txt"
-                showUploadList={false}
-                beforeUpload={(f) => { aiParseFile(f); return false }}
-              >
-                <Button
-                  type="primary"
-                  ghost
-                  icon={<PictureOutlined />}
-                  loading={aiBusy}
-                >
-                  {aiBusy ? '识别中...' : '📎 上传文件（图/PDF/Excel）'}
-                </Button>
-              </Upload>
-            </div>
-            <div style={{ marginTop: 10 }}>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                或者直接粘贴供应商发的文字或图片（微信、邮件复制的都行，图片粘贴后自动识别）：
-              </Typography.Text>
-              <Input.TextArea
-                rows={4}
-                value={aiText}
-                onChange={(e) => setAiText(e.target.value)}
-                onPaste={(e) => {
-                  const f = pastedFile(e)
-                  if (!f) return
-                  if (aiBusy) return void message.info('上一张还在识别，等它完成再粘贴')
-                  message.info('已收到粘贴的图片，正在识别…', 2)
-                  aiParseFile(f)
-                }}
-                placeholder={`粘贴文字，或者直接粘贴图片（复制图片 / 截图后 Ctrl+V，自动识别）。文字如：\n铜电缆 NYA 1x35   200米   Rp 85,000\n角铝 3.5           30支   Rp 220,000\n交货 7 天，付款方式：定金 30% 尾款货前付清`}
-                style={{ marginTop: 4 }}
-              />
-              <div style={{ marginTop: 6, textAlign: 'right' }}>
-                <Button size="small" type="primary" loading={aiBusy} onClick={aiParseText}>
-                  📝 识别粘贴的文字
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          {aiWarnings.length > 0 && (
-            <Alert
-              type="warning"
-              showIcon
-              message={`自动核对发现 ${aiWarnings.length} 处疑点，保存前请对着报价单核一遍`}
-              description={
-                <ul style={{ margin: 0, paddingLeft: 18 }}>
-                  {aiWarnings.map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              }
-            />
-          )}
-          {aiWarnings.length === 0 && aiChecked && (
-            <Alert
-              type="success"
-              showIcon
-              message={`已自动核对：识别出的单价 × 数量合计 ${aiChecked.calc.toLocaleString('en-US')}，和报价单上的总价 ${aiChecked.subtotal.toLocaleString('en-US')} 一致`}
-            />
-          )}
+          <AiQuoteReader inquiryId={inquiry.id} onRead={applyAiResult} />
 
           <Space size={8} wrap style={{ marginBottom: -6 }}>
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>统一货期</Typography.Text>
@@ -2723,8 +2560,19 @@ function InternalQuoteEntry({
             dataSource={items}
             pagination={false}
             size="small"
+            rowClassName={(r: any) => (r.doubt?.length ? 'ai-doubt' : '')}
             columns={[
-              { title: '产品', dataIndex: 'product_name', width: 160 },
+              {
+                title: '产品',
+                dataIndex: 'product_name',
+                width: 170,
+                render: (v: string, r: any, idx: number) => (
+                  <>
+                    {v}
+                    <DoubtLine doubt={r.doubt} onSeen={() => setItems((p) => p.map((x, i) => (i === idx ? { ...x, doubt: [] } : x)))} />
+                  </>
+                ),
+              },
               { title: '规格', dataIndex: 'spec', width: 120 },
               {
                 title: '需求',
@@ -2771,7 +2619,8 @@ function InternalQuoteEntry({
                     value={r.supplier_price ?? undefined}
                     onChange={(v) =>
                       setItems((p) =>
-                        p.map((x, i) => (i === idx ? { ...x, supplier_price: v == null ? null : Number(v) } : x)),
+                        // 自己改过单价的行就算看过了
+                        p.map((x, i) => (i === idx ? { ...x, supplier_price: v == null ? null : Number(v), doubt: [] } : x)),
                       )
                     }
                   />

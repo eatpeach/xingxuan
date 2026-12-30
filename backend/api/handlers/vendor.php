@@ -268,7 +268,7 @@ function handle_vendorAiParseProducts(PDO $pdo, array $input, array $vendor): vo
             ['type' => 'image_url', 'image_url' => ['url' => "data:{$mime};base64,{$b64}"]],
         ]],
     ];
-    $resp = _aiCallOpenAI($cfg, $messages);
+    $resp = _aiCallOpenAI($cfg, $messages, ['model' => $cfg['vision_model']]);
     $content = $resp['choices'][0]['message']['content'] ?? '';
     $data = json_decode((string) $content, true);
     $items = is_array($data) && isset($data['items']) && is_array($data['items']) ? $data['items'] : [];

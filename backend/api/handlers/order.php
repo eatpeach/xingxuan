@@ -1818,7 +1818,7 @@ function handle_aiParseHistoricalOrderImage(PDO $pdo, array $input, array $user)
             $resp = _aiCallOpenAI($cfg, [
                 ['role' => 'system', 'content' => _orderImagePrompt(date('Y'), true)],
                 ['role' => 'user', 'content' => "PDF 提取的文本（保留了原表布局）：\n{$text}"],
-            ]);
+            ], ['model' => $cfg['vision_model']]);
             _orderParseAndReturn($pdo, $resp, $name, $mime, $f['size'], (int) ($user['id'] ?? 0));
             return;
         }
@@ -1836,7 +1836,7 @@ function handle_aiParseHistoricalOrderImage(PDO $pdo, array $input, array $user)
         $resp = _aiCallOpenAI($cfg, [
             ['role' => 'system', 'content' => _orderImagePrompt(date('Y'), false)],
             ['role' => 'user', 'content' => $userContent],
-        ]);
+        ], ['model' => $cfg['vision_model']]);
         _orderParseAndReturn($pdo, $resp, $name, $mime, $f['size'], (int) ($user['id'] ?? 0));
         return;
     }
@@ -1852,7 +1852,7 @@ function handle_aiParseHistoricalOrderImage(PDO $pdo, array $input, array $user)
             ['type' => 'text', 'text' => '请识别这张厂家返点订单表，逐行输出 JSON。务必看清每个数字位数。'],
             ['type' => 'image_url', 'image_url' => ['url' => $dataUrl, 'detail' => 'high']],
         ]],
-    ]);
+    ], ['model' => $cfg['vision_model']]);
     _orderParseAndReturn($pdo, $resp, $name, $mime, (int) $f['size'], (int) ($user['id'] ?? 0));
 }
 

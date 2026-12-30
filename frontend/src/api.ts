@@ -60,7 +60,7 @@ async function upload<T = any>(action: string, formData: FormData): Promise<T> {
   const r = await http.post('', formData, {
     params: { action },
     headers: { 'Content-Type': 'multipart/form-data' },
-    timeout: 120000,
+    timeout: 150000,   // 认图要两个模型各读一遍，后端最多 90 秒左右
   })
   if (r.data && r.data.success === false) throw new Error(r.data.message || '请求失败')
   return r.data

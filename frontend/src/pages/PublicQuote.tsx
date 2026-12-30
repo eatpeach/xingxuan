@@ -140,12 +140,14 @@ export default function PublicQuotePage() {
     setAiUploading(true)
     try {
       const fd = new FormData()
-      fd.append('file', file)
+      // 小图放大、长图切段再传，认得准（见 utils/aiImage.ts）
+      const { prepareForReading } = await import('../utils/aiImage')
+      ;(await prepareForReading(file)).forEach((f, i) => fd.append(i === 0 ? 'file' : `file_${i + 1}`, f))
       fd.append('token', token!)
       const res = await axios.post(PUBLIC_API, fd, {
         params: { action: 'publicAiParseSupplierQuote' },
         headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 120000,
+        timeout: 150000,
       })
       if (res.data?.success === false) {
         message.error(res.data.message || 'AI 识别失败')
@@ -176,6 +178,8 @@ export default function PublicQuotePage() {
         setRemark((r) => (r ? `${r}\n${res.data.remark}` : res.data.remark))
       }
       message.success(`AI 识别 + 自动填入 ${aiItems.length}/${res.data.total_inquiry_items} 行，请核对再提交`)
+      const warns: string[] = res.data.warnings || []
+      if (warns.length) message.warning(`有 ${warns.length} 处要核对：${warns.slice(0, 3).join('；')}${warns.length > 3 ? ' 等' : ''}`, 12)
     } catch (e: any) {
       message.error(e?.response?.data?.message || e.message || 'AI 识别失败')
     } finally {

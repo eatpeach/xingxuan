@@ -2,6 +2,7 @@
  * 前端把 PDF 转成 JPEG 图片 → 绕过服务器 poppler / open_basedir 限制
  * 使用 pdfjs-dist；按需动态导入避免初始 bundle 膨胀
  */
+import { prepareForReading } from './aiImage'
 
 let pdfjsLib: any = null
 
@@ -160,11 +161,11 @@ export async function convertPdfToImageIfNeeded(file: File): Promise<File> {
  * 每页只剩 289px 宽，字全糊了 —— 这就是「PDF/表格识别经常漏行」的主因。
  * 一页一张分开传，每页都保住原分辨率。
  *
- * 非 PDF 原样返回单元素数组，调用方一套代码走到底。
+ * 图片先整理（小图放大、长图切段，见 aiImage.ts）；Excel / 文字文件原样返回。调用方一套代码走到底。
  */
 export async function pdfToImageFiles(file: File, maxPages = 6): Promise<File[]> {
-  if (!isPdfFile(file)) return [file]
-  const blobs = await pdfAllPagesToJpegs(file, maxPages, 2)
+  if (!isPdfFile(file)) return prepareForReading(file)
+  const blobs = await pdfAllPagesToJpegs(file, maxPages, 2.5)
   const base = file.name.replace(/\.pdf$/i, '')
   return blobs.map((b, i) => new File([b], `${base}_p${i + 1}.jpg`, { type: 'image/jpeg' }))
 }

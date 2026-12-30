@@ -1,0 +1,149 @@
+<?php
+/**
+ * AI 识别里不靠 AI 的那部分：数字换算、单位、两遍对读、逐行核对、按模型配参数（20261230）。不联网。
+ * php backend/tests/ai_read_test.php　　数据都是编的
+ */
+if (PHP_SAPI !== 'cli') exit;
+require __DIR__ . '/../includes/helpers.php';
+require __DIR__ . '/../api/handlers/ai.php';
+
+$fail = 0;
+$eq = function (string $name, $got, $want) use (&$fail) {
+    $same = is_float($got) && is_numeric($want) ? abs($got - $want) < 1e-6 : $got === $want;
+    echo ($same ? '  ✓ ' : '  ✗ ') . $name . ($same ? '' : '  —— 得到 ' . json_encode($got, JSON_UNESCAPED_UNICODE) . '，应为 ' . json_encode($want, JSON_UNESCAPED_UNICODE)) . "\n";
+    if (!$same) $fail++;
+};
+$has = fn (array $a, string $x) => (bool) array_filter($a, fn ($s) => str_contains($s, $x));
+
+echo "1. 价格：印尼写法、中文写法都要读对\n";
+foreach ([
+    ['12.500', 12500], ['Rp 12.500', 12500], ['Rp. 12.500', 12500], ['12,500', 12500], ['12500', 12500], ['1.250.000', 1250000], ['1,250,000', 1250000],
+    ['Rp1.250.000,00', 1250000], ['1,250,000.00', 1250000], ['350.000,-', 350000], ['8.750/btg', 8750], ['85rb', 85000], ['45 ribu', 45000], ['45k', 45000],
+    ['1,2 jt', 1200000], ['1.25 juta', 1250000], ['3.5万', 35000], ['12 500 000', 12500000], ['１２．５００', 12500], ['12.5', 12.5], ['85,00', 85], ['0.125', 0.125],
+    ['125 karung', 125], ['安全带 22 条', 22], ['5千克', 5], ['1.25E6', 1250000], ['Rp 412.380.000', 412380000],
+] as [$s, $want]) $eq("印尼盾「{$s}」", _aiNum($s), (float) $want);
+foreach ([['12.500', 12.5], ['12,500', 12500], ['¥12.50', 12.5], ['1,250.75', 1250.75]] as [$s, $want]) $eq("人民币「{$s}」", _aiNum($s, 'CNY'), (float) $want);
+foreach (['', '?', '面议', '12?00'] as $s) $eq("「{$s}」认不出就是认不出，不猜", _aiNum($s), null);
+
+echo "\n2. 数量：1.250 是一千二百五还是一点二五\n";
+$eq('有金额：按 单价 × 数量 = 金额 定（1.250）', _aiQty('1.250', '根', 10000.0, 12500000.0), 1250.0);
+$eq('有金额：按 单价 × 数量 = 金额 定（1.25）', _aiQty('1.250', '根', 10000.0, 12500.0), 1.25);
+$eq('没金额、按根卖：一千二百五', _aiQty('1.250', 'btg'), 1250.0);
+$eq('没金额、按吨卖：一点二五', _aiQty('1.250', 'ton'), 1.25);
+$eq('没金额、按立方卖：一点一五二', _aiQty('1.152', 'm3'), 1.152);
+$eq('带单位也认', _aiQty('35 个'), 35.0);
+
+echo "\n3. 单位\n";
+foreach ([['pcs', '个'], ['PCS.', '个'], ['bh', '个'], ['個', '个'], ['btg', '根'], ['Mtr', '米'], ['m', '米'], ["M'", '米'], ['lbr', '张'], ['sak', '包'], ['', '件'], ['个', '个'], ['把', '把']] as [$a, $b]) $eq("「{$a}」→「{$b}」", _aiNormalizeUnit($a), $b);
+$eq('个 和 米 口径不同', [_aiUnitClass('个'), _aiUnitClass('m')], ['件数', '长度']);
+$eq('个 和 盒 口径不同', [_aiUnitClass('pcs'), _aiUnitClass('盒')], ['件数', '包装']);
+$eq('件 / 没写 / 看不清：说明不了什么', [_aiUnitClass('件'), _aiUnitClass(''), _aiUnitClass('?')], ['', '', '']);
+$eq('公斤 就是 kg', _aiSameUnit('公斤', 'kg'), true);
+
+echo "\n4. 从 Excel 复制来的印尼表格（以前 12.500 读成 12.5）\n";
+$cat = [
+    ['id' => 11, 'line_no' => 1, 'product_name' => 'PVC弯头', 'spec' => '4寸', 'unit' => '个', 'qty' => 35.0],
+    ['id' => 12, 'line_no' => 2, 'product_name' => '镀锌方管', 'spec' => '40*40*1.8', 'unit' => '根', 'qty' => 62.0],
+    ['id' => 13, 'line_no' => 3, 'product_name' => '网线', 'spec' => 'CAT6', 'unit' => '米', 'qty' => 610.0],
+];
+$cfg = ['vision_model' => 'x', 'check_model' => '', 'endpoint' => 'http://127.0.0.1:9', 'api_key' => 'x'];
+$t = "No\t产品名称\t规格\tQty\tSat\tHarga Satuan\tJumlah\n1\tPVC弯头\t4寸\t35\tpcs\t12.500\t437.500\n2\t镀锌方管\t40*40*1.8\t62\tbtg\t187.000\t11.594.000\n3\t网线\tCAT6\t610\tm\t5.650\t3.446.500\n\t合计\t\t\t\t\t15.478.000";
+$r = _aiReadSupplierQuote($cfg, $cat, ['images' => [], 'text' => $t, 'src' => $t], ['currency' => 'IDR']);
+$eq('走逐行直读', $r['mode'], 'table');
+$eq('单价 12.500 / 187.000 / 5.650', array_column($r['items'], 'supplier_price'), [12500.0, 187000.0, 5650.0]);
+$eq('总价对得上，没有疑点', [$r['total_ok'], $r['doubts'], $r['notes']], [true, [], []]);
+$eq('「Harga Satuan」是单价、「Jumlah」是金额', _tblFieldMap(['No', 'Nama Barang', 'Ukuran', 'Qty', 'Satuan', 'Harga Satuan', 'Jumlah']), ['product_name' => 1, 'spec' => 2, 'qty' => 3, 'unit' => 4, 'price' => 5, 'amount' => 6]);
+$bad = str_replace("187.000\t11.594.000", "18.700\t11.594.000", $t);
+$r = _aiReadSupplierQuote($cfg, $cat, ['images' => [], 'text' => $bad, 'src' => $bad], ['currency' => 'IDR']);
+$eq('单价 × 数量 ≠ 金额 → 这一行标出来', $has($r['doubts'][12] ?? [], '不等于报价单上的金额'), true);
+$eq('只有这一行被标', array_keys($r['doubts']), [12]);
+
+echo "\n5. AI 抄下来的行：换算和自证\n";
+$row = fn (array $a) => _aiQuoteRows(['items' => [$a]])[0];
+$x = $row(['id' => 11, 'n' => 'PVC弯头', 's' => '4寸', 'u' => '个', 'q' => '35', 'p' => '12.500', 'a' => '437.500']);
+$eq('单价 12500，和金额互相证明', [$x['price'], $x['proved']], [12500.0, true]);
+$x = $row(['id' => 11, 'n' => '弯头', 'q' => '35', 'p' => '45', 'a' => '1.575.000']);
+$eq('单价栏按「千」写的 45 → 45,000', [$x['price'], $x['proved']], [45000.0, true]);
+$x = $row(['id' => 11, 'n' => '弯头', 'q' => '35 个', 'a' => '437.500']);
+$eq('没写单价：按金额 ÷ 数量，单位从数量格拆', [$x['price'], $x['unit'], $x['proved']], [12500.0, '个', false]);
+$x = $row(['id' => 12, 'n' => '方管', 'p' => 'Rp 187.000/btg']);
+$eq('单价后面写着 /btg', [$x['price'], $x['unit']], [187000.0, 'btg']);
+
+echo "\n6. 两遍对读\n";
+$A = fn (array $list) => _aiQuoteRows(['items' => $list]);
+$chk = fn (array $m, ?array $c, array $meta = []) => (function () use ($m, $c, $meta, $cat) {
+    [$rows, $d] = _aiMergeQuoteReads($m, $c);
+    return _aiCheckQuoteRows($rows, $cat, $d, $meta + ['rows_seen' => count($rows)]);
+})();
+$three = [['id' => 11, 'n' => 'PVC弯头', 's' => '4寸', 'u' => '个', 'q' => '35', 'p' => '12.500'], ['id' => 12, 'n' => '镀锌方管', 's' => '40*40*1.8', 'u' => '根', 'q' => '62', 'p' => '187.000'], ['id' => 13, 'n' => '网线', 's' => 'CAT6', 'u' => '米', 'q' => '610', 'p' => '5.650']];
+$o = $chk($A($three), $A($three));
+$eq('两遍一样 → 没有疑点', [$o['doubts'], $o['notes']], [[], []]);
+$v = $three; $v[1]['p'] = '137.000'; $v[0]['u'] = '米';
+$o = $chk($A($three), $A($v));
+$eq('单价两遍不一样 → 标出来，两个数都给人看', $has($o['doubts'][12] ?? [], 'Rp 187,000 / Rp 137,000'), true);
+$eq('单位 个 / 米 两遍不一样 → 标出来', $has($o['doubts'][11] ?? [], '单位两遍读的不一样：个 / 米'), true);
+$eq('没问题的行不标', isset($o['doubts'][13]), false);
+$o = $chk($A($three), $A($v), ['total' => '15.478.000']);
+$eq('总价一分不差 → 单价那点疑问放下，单位的还留着', [isset($o['doubts'][12]), isset($o['doubts'][11]), $o['total_ok']], [false, true, true]);
+$m = $three; $m[1]['p'] = '18.700'; $c = $three; $c[1]['a'] = '11.594.000';
+$o = $chk($A($m), $A($c));
+$eq('第二遍的单价和金额对得上 → 用第二遍的，并说明', [$o['items'][1]['supplier_price'], $has($o['doubts'][12], '和金额对得上')], [187000.0, true]);
+$o = $chk($A(array_slice($three, 0, 2)), $A($three));
+$eq('第一遍漏的行，第二遍有 → 补进来并标出来', [count($o['items']), $has($o['doubts'][13] ?? [], '只有一遍对上')], [3, true]);
+
+echo "\n7. 逐行核对\n";
+$o = $chk($A([['id' => 11, 'n' => 'PVC弯头', 'u' => '米', 'q' => '35', 'p' => '12.500'], ['id' => 12, 'n' => '方管', 'u' => '根', 'q' => '62', 'p' => '12.5'], ['id' => 13, 'n' => '网线', 'q' => '61', 'p' => '?']]), null);
+$eq('报价按米、询价按个 → 提醒换算', $has($o['doubts'][11], '询价单位是「个」'), true);
+$eq('单价 12.5 盾 → 像是少了三个零', $has($o['doubts'][12], '少了三个零'), true);
+$eq('没看清单价 → 要手填，不猜', [$o['items'][2]['supplier_price'], $has($o['doubts'][13], '要手填')], [0, true]);
+$eq('数量和询价不一样 → 提醒是不是对错行', $has($o['doubts'][13], '对错行'), true);
+$o = $chk($A($three), null, ['total' => '15.000.000']);
+$eq('总价对不上 → 整体提示', $has($o['notes'], '各行加起来是 15,478,000'), true);
+$o = $chk($A($three), null, ['total' => '17.180.580']);
+$eq('总价是加了 11% 税的，也算对上', [$o['total_ok'], $o['notes']], [true, []]);
+$o = $chk($A($three), null, ['tax' => '不含税', 'incl' => true]);
+$eq('报价单不含税、这张单填含税价 → 提醒差 11%', $has($o['notes'], '差 11%'), true);
+$o = $chk($A(array_slice($three, 0, 1)), null, ['rows_seen' => 5]);
+$eq('没对上的询价行、漏抄的行都说出来', [$has($o['notes'], '没对上的'), $has($o['notes'], '数到 5 行')], [true, true]);
+$o = $chk($A(array_merge($three, [['id' => 0, 'n' => '水泥', 'q' => '10', 'p' => '65.000']])), null);
+$eq('报价单上多出来的行列出来，不丢', [$o['unmatched'][0]['product_name'], $o['unmatched'][0]['supplier_price']], ['水泥', 65000.0]);
+
+$o = $chk($A(array_merge($three, [['id' => 11, 'n' => 'PVC弯头', 'q' => '35', 'p' => '12.500']])), null);
+$eq('同一样东西写了两次、价一样 → 不标', [$o['doubts'], $o['unmatched']], [[], []]);
+$o = $chk($A(array_merge($three, [['id' => 11, 'n' => 'PVC弯头', 'q' => '35', 'p' => '13.500']])), null);
+$eq('写了两次、价不一样 → 标出来', $has($o['doubts'][11] ?? [], '两行都像是它'), true);
+
+echo "\n8. 客户清单：两遍对齐\n";
+$L = fn (array $list) => _aiListRows(['items' => array_map(fn ($x) => ['n' => $x[0], 's' => $x[1], 'q' => $x[2], 'u' => $x[3]], $list)]);
+$a = [['PVC弯头', '4寸', '35', '个'], ['镀锌方管', '40*40', '62', '根'], ['自攻螺丝', '3.5*25', '18', '盒'], ['网线', 'CAT6', '610', '米']];
+$o = _aiMergeListReads($L($a), $L($a));
+$eq('两遍一样 → 都不标', array_filter(array_column($o, 'doubt')), []);
+$b = $a; $b[0][3] = '米'; unset($b[2]);
+$o = _aiMergeListReads($L($a), $L(array_values($b)));
+$eq('单位 个 / 米 → 标第 1 行', $has($o[0]['doubt'], '个 / 米'), true);
+$eq('只有一遍认出来的行 → 标第 3 行', $has($o[2]['doubt'], '只有一遍认出了'), true);
+$eq('后面的行没有跟着错位', $o[3]['doubt'], []);
+$o = _aiMergeListReads($L(array_values($b)), $L($a));
+$eq('第一遍漏的行按原来的位置补回来', array_column($o, 'name'), ['PVC弯头', '镀锌方管', '自攻螺丝', '网线']);
+$o = _aiMergeListReads($L([['灯', '', '?', '个']]), null);
+$eq('数量看不清 → 先填 1 并标出来', [$o[0]['qty'], $has($o[0]['doubt'], '没认出数量')], [1.0, true]);
+$eq('「35 个」写在一格里也能拆', [$L([['插座', '', '35 个', '']])[0]['qty'], $L([['插座', '', '35 个', '']])[0]['unit']], [35.0, '个']);
+
+echo "\n9. 按模型配参数\n";
+$img = [['role' => 'user', 'content' => [['type' => 'image_url', 'image_url' => ['url' => 'data:x']]]]];
+$p = _aiBuildPayload(AI_READ_MODEL, $img);
+$eq('现在用的识别模型：原图原尺寸、不带 temperature', [$p['messages'][0]['content'][0]['image_url']['detail'], isset($p['temperature']), isset($p['max_tokens']), isset($p['max_completion_tokens'])], ['original', false, false, true]);
+$p = _aiBuildPayload('gpt-4o-mini', $img);
+$eq('老模型照旧', [$p['messages'][0]['content'][0]['image_url']['detail'], $p['temperature'], $p['max_tokens']], ['high', 0.0, 16000]);
+$eq('5.4 起才认原尺寸', array_map('_aiTakesOriginal', ['gpt-4o', 'gpt-5', 'gpt-5.2', 'gpt-5.4-mini', 'gpt-6.2-sol']), [false, false, false, true, true]);
+$p = _aiBuildPayload('gpt-6.2-sol', $img, [], ['detail' => true, 'reasoning_effort' => true]);
+$eq('接口不认的参数去掉再试', [$p['messages'][0]['content'][0]['image_url']['detail'], isset($p['reasoning_effort'])], ['high', false]);
+$e = fn (int $c, array $j) => _aiErrorInfo($c, json_encode(['error' => $j]));
+$eq('不认的参数', [$e(400, ['message' => "Unsupported value", 'param' => 'messages[1].content[1].image_url.detail', 'code' => 'invalid_value'])['param'], $e(400, ['message' => "Unsupported parameter: 'temperature'", 'param' => 'temperature'])['kind']], ['detail', 'param']);
+$eq('没开通的模型 → 换一个', $e(404, ['message' => 'The model `x` does not exist or you do not have access to it.', 'code' => 'model_not_found'])['kind'], 'model');
+$eq('没余额 → 说人话', $has([$e(429, ['message' => 'You exceeded your current quota', 'code' => 'insufficient_quota'])['msg']], '充值'), true);
+$eq('太忙 → 换一个', $e(429, ['message' => 'Rate limit reached', 'code' => 'rate_limit_exceeded'])['kind'], 'rate');
+$eq('主识别和复核不是同一个模型', AI_READ_MODEL !== AI_CHECK_MODEL, true);
+
+echo $fail ? "\n✗ {$fail} 项失败\n" : "\n✓ 全部通过\n";
+exit($fail ? 1 : 0);
