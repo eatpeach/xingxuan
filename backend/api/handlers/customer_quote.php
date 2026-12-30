@@ -297,6 +297,7 @@ function handle_convertSupplierQuote(PDO $pdo, array $input, array $user): void
     $st = $pdo->prepare("SELECT id, name FROM customers WHERE id = ?");
     $st->execute([$cid]);
     $cust = $st->fetch();
+    $st->closeCursor();   // 下面要等 AI 几十秒，不关游标会占着读事务，等完再写库就报 database is locked
     if (!$cust) jsonError('客户不存在');
 
     // 两种输入：① 文件上传 ② 直接粘贴文本

@@ -168,5 +168,21 @@ $eq('没余额 → 说人话', $has([$e(429, ['message' => 'You exceeded your cu
 $eq('太忙 → 换一个', $e(429, ['message' => 'Rate limit reached', 'code' => 'rate_limit_exceeded'])['kind'], 'rate');
 $eq('主识别和复核不是同一个模型', AI_READ_MODEL !== AI_CHECK_MODEL, true);
 
+echo "\n10. 等 AI 的时候不占着数据库\n";
+// 查询只取一行、不关游标，会一直占着读事务。等 AI 的十几秒里只要别人存过东西，这边再写就直接报 database is locked，整次识别白做（20261230 上线时撞到）
+$bad = [];
+$checked = 0;
+foreach (glob(dirname(__DIR__) . '/api/handlers/*.php') as $f) {
+    foreach (preg_split('/^(?=function )/m', (string) file_get_contents($f)) as $fn) {
+        if (!preg_match('/_ai(CallOpenAI|RunJobs|ReadPages|ReadList|ReadSupplierQuote|MatchLeftover)\(\$/', $fn, $m, PREG_OFFSET_CAPTURE)) continue;
+        $checked++;
+        $before = substr($fn, 0, $m[0][1]);
+        if (preg_match_all('/\$\w+->fetch(Column)?\(/', $before) > preg_match_all('/->closeCursor\(/', $before)) {
+            $bad[] = basename($f) . ' ' . strtok(substr($fn, 9), '(');
+        }
+    }
+}
+$eq("{$checked} 个用到 AI 的函数，等之前都关了游标", [$checked > 10, $bad], [true, []]);
+
 echo $fail ? "\n✗ {$fail} 项失败\n" : "\n✓ 全部通过\n";
 exit($fail ? 1 : 0);

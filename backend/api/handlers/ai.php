@@ -1076,6 +1076,16 @@ function _aiReadList(PDO $pdo, array $cfg, array $pages, string $hint = ''): arr
     ];
 }
 
+/** 识别完记一笔。库正好写不进去，也不能让人白等一场：结果照样给 */
+function _aiLog(PDO $pdo, ...$args): void
+{
+    try {
+        opLog($pdo, ...$args);
+    } catch (Throwable $e) {
+        error_log('AI 识别日志没写进去：' . $e->getMessage());
+    }
+}
+
 /** 操作日志里的那半句：用了什么模型、几秒、标黄几行。以后再说「不准」，先看这里 */
 function _aiLogTail(array $info, int $doubts): string
 {
@@ -1092,7 +1102,7 @@ function handle_aiParseInquiryText(PDO $pdo, array $input, array $user): void
     @set_time_limit(180);
 
     $r = _aiReadList($pdo, $cfg, [['text' => $text]]);
-    opLog($pdo, 'inquiry', null, 'ai_parse',
+    _aiLog($pdo, 'inquiry', null, 'ai_parse',
         sprintf('源文本 %d 字符 → %d 行', mb_strlen($text), count($r['items'])) . _aiLogTail($r['info'], $r['doubt_rows']),
         (int) $user['id']);
     jsonOk($r);
@@ -1170,7 +1180,7 @@ function handle_aiParseInquiryFile(PDO $pdo, array $input, array $user): void
             foreach ($items as &$it) unset($it['_row_ref']);
             unset($it);
 
-            opLog($pdo, 'inquiry', null, 'ai_parse_file',
+            _aiLog($pdo, 'inquiry', null, 'ai_parse_file',
                 sprintf('表格直读 %s (%s, %.1fKB) → %d 行，带图 %d 行',
                     $name, $mime, $f['size'] / 1024, count($items), $imgCount),
                 (int) $user['id']);
@@ -1190,7 +1200,7 @@ function handle_aiParseInquiryFile(PDO $pdo, array $input, array $user): void
         $kind = strtoupper(pathinfo($name, PATHINFO_EXTENSION) ?: 'FILE');
     }
 
-    opLog($pdo, 'inquiry', null, 'ai_parse_file',
+    _aiLog($pdo, 'inquiry', null, 'ai_parse_file',
         sprintf('%s %s (%s, %.1fKB) → %d 行', $kind, $name, $mime, $f['size'] / 1024, count($r['items'])) . _aiLogTail($r['info'], $r['doubt_rows']),
         (int) $user['id']);
     jsonOk($r);
@@ -1385,6 +1395,7 @@ function handle_aiParseSupplierQuoteForInquiry(PDO $pdo, array $input, array $us
     $st = $pdo->prepare("SELECT currency, tax_rate, tax_included, price_incl_tax FROM inquiries WHERE id = ?");
     $st->execute([$iid]);
     $inq = $st->fetch() ?: [];
+    $st->closeCursor();   // 不关游标会一直占着读事务：等 AI 的十几秒里别人存过东西，这边再写日志就报 database is locked
     $catalog = _aiQuoteCatalog($pdo, $iid);
     if (!$catalog) jsonError('该询价单没有明细');
     @set_time_limit(180);
@@ -1393,7 +1404,7 @@ function handle_aiParseSupplierQuoteForInquiry(PDO $pdo, array $input, array $us
     if ((float) ($inq['tax_rate'] ?? 0) > 0 && (int) ($inq['tax_included'] ?? 0) !== 1) $opt['incl'] = priceInclOn($inq);
     $r = _aiReadSupplierQuote($cfg, $catalog, $src, $opt);
 
-    opLog($pdo, 'inquiry', $iid, 'internal_ai_parse_supplier',
+    _aiLog($pdo, 'inquiry', $iid, 'internal_ai_parse_supplier',
         sprintf('%s%s (%s) → 对上 %d / %d 行', $r['mode'] === 'table' ? '表格直读 ' : '', $name, $size, count($r['items']), count($catalog))
         . _aiLogTail($r['info'] ?? [], count($r['doubts'])),
         (int) ($user['id'] ?? 0));
@@ -1433,10 +1444,12 @@ function handle_publicAiParseSupplierQuote(PDO $pdo, array $input): void
 
     $st = $pdo->prepare("SELECT currency FROM inquiries WHERE id = ?");
     $st->execute([$iid]);
+    $cur = (string) $st->fetchColumn();
+    $st->closeCursor();
     // 供应商填的是自己的价，自己会核对，这里读一遍就够
-    $r = _aiReadSupplierQuote($cfg, $catalog, ['images' => _aiImagePages(), 'text' => ''], ['currency' => (string) $st->fetchColumn(), 'check' => false]);
+    $r = _aiReadSupplierQuote($cfg, $catalog, ['images' => _aiImagePages(), 'text' => ''], ['currency' => $cur, 'check' => false]);
 
-    opLog($pdo, 'inquiry', $iid, 'public_ai_parse_supplier_file',
+    _aiLog($pdo, 'inquiry', $iid, 'public_ai_parse_supplier_file',
         sprintf('token=%s 图片 %s (%s, %.1fKB) → %d 行', substr($token, 0, 8), $f['name'], $mime, $f['size'] / 1024, count($r['items']))
         . _aiLogTail($r['info'] ?? [], count($r['doubts'])), null);
     jsonOk([
