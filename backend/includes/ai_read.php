@@ -48,6 +48,11 @@ function _aiTakesOriginal(string $model): bool
 /** 按模型和能力拼请求体。$off：上一次被接口退回来的参数，这次不带 */
 function _aiBuildPayload(string $model, array $messages, array $opts = [], array $off = []): array
 {
+    // 设置里可以写「gpt-6.2-sol:medium」：冒号后面是让它想多久（low / medium / high），不写就是 low
+    if (preg_match('/^([^:]+):(minimal|low|medium|high|xhigh)$/', $model, $x)) {
+        $model = $x[1];
+        $opts['effort'] = $x[2];
+    }
     $detail = _aiTakesOriginal($model) && !isset($off['detail']) ? 'original' : 'high';
     foreach ($messages as &$m) {
         if (!is_array($m['content'] ?? null)) continue;

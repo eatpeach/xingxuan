@@ -156,6 +156,8 @@ echo "\n9. 按模型配参数\n";
 $img = [['role' => 'user', 'content' => [['type' => 'image_url', 'image_url' => ['url' => 'data:x']]]]];
 $p = _aiBuildPayload(AI_READ_MODEL, $img);
 $eq('现在用的识别模型：原图原尺寸、不带 temperature', [$p['messages'][0]['content'][0]['image_url']['detail'], isset($p['temperature']), isset($p['max_tokens']), isset($p['max_completion_tokens'])], ['original', false, false, true]);
+$p = _aiBuildPayload('gpt-6.2-sol:medium', $img);
+$eq('模型名后面可以写想多久', [$p['model'], $p['reasoning_effort'], $p['messages'][0]['content'][0]['image_url']['detail']], ['gpt-6.2-sol', 'medium', 'original']);
 $p = _aiBuildPayload('gpt-4o-mini', $img);
 $eq('老模型照旧', [$p['messages'][0]['content'][0]['image_url']['detail'], $p['temperature'], $p['max_tokens']], ['high', 0.0, 16000]);
 $eq('5.4 起才认原尺寸', array_map('_aiTakesOriginal', ['gpt-4o', 'gpt-5', 'gpt-5.2', 'gpt-5.4-mini', 'gpt-6.2-sol']), [false, false, false, true, true]);
