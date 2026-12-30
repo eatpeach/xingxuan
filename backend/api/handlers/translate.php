@@ -98,13 +98,12 @@ function _transByAi(PDO $pdo, array $rows, string $lang, array $glossary): array
         ];
     }
     $out = [];
-    // 分批：一次太多容易截断
-    foreach (array_chunk($list, 40, true) as $chunk) {
-        $resp = _aiCallOpenAI($cfg, [
-            ['role' => 'system', 'content' => _transSystemPrompt($lang)],
-            ['role' => 'user', 'content' => "GLOSSARY / GLOSARIUM:\n{$glossText}\n\nITEMS:\n" . json_encode(array_values($chunk), JSON_UNESCAPED_UNICODE)],
-        ], ['max_tokens' => 8000]);
-        $parsed = _aiDecodeJson($resp);
+    // 分批：一次太多容易截断。几批同时发
+    $msgs = array_map(fn ($chunk) => [
+        ['role' => 'system', 'content' => _transSystemPrompt($lang)],
+        ['role' => 'user', 'content' => "GLOSSARY / GLOSARIUM:\n{$glossText}\n\nITEMS:\n" . json_encode(array_values($chunk), JSON_UNESCAPED_UNICODE)],
+    ], array_chunk($list, 40, true));
+    foreach (_aiCallMany($cfg, $msgs, ['max_tokens' => 8000]) as $parsed) {
         foreach ((array) ($parsed['items'] ?? []) as $it) {
             if (!isset($it['i'])) continue;
             $out[(int) $it['i']] = [
@@ -397,12 +396,13 @@ Rules:
 Return JSON: {"items":[{"i":<same i>,"title":"...","body":"..."}]}
 P;
     $out = [];
-    foreach (array_chunk($list, 8) as $chunk) {
-        $resp = _aiCallOpenAI($cfg, [
-            ['role' => 'system', 'content' => $sys],
-            ['role' => 'user', 'content' => json_encode(['items' => $chunk], JSON_UNESCAPED_UNICODE)],
-        ], ['max_tokens' => 8000]);
-        $parsed = _aiDecodeJson($resp);
+    $chunks = array_chunk($list, 8);
+    $done = _aiCallMany($cfg, array_map(fn ($chunk) => [
+        ['role' => 'system', 'content' => $sys],
+        ['role' => 'user', 'content' => json_encode(['items' => $chunk], JSON_UNESCAPED_UNICODE)],
+    ], $chunks), ['max_tokens' => 8000]);
+    foreach ($chunks as $ci => $chunk) {
+        $parsed = $done[$ci];
         $src = [];
         foreach ($chunk as $c) $src[$c['i']] = $c;
         foreach ((array) ($parsed['items'] ?? []) as $it) {

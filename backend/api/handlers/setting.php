@@ -19,7 +19,7 @@ const SETTING_KEYS = [
     'ai.openai.api_key'           => 'OpenAI API Key（AI 识别、翻译都用它，按用量从 OpenAI 账户扣钱）',
     'ai.openai.vision_model'      => '识别模型：认图片、供应商报价单、客户清单。留空 = 用系统里最好的（现在是 ' . AI_READ_MODEL . '），一般不用填',
     'ai.openai.check_model'       => '复核模型：同一张图再读一遍，两遍不一样的行标黄。留空 = ' . AI_CHECK_MODEL . '，填 off = 不复核',
-    'ai.openai.model'             => '文字模型：翻译、文案这类小活用，认报价单不用它',
+    'ai.openai.model'             => '文字模型：翻译物品名、合同、发票条款，写短视频文案。留空 = 用系统里最好的（现在是 ' . AI_TEXT_MODEL . '），一般不用填',
     'ai.term_corrections'         => 'AI 品名纠错表（每行一条：错写=正确写法，如 坚骨=竖骨。留空用内置默认表）',
     'lead.overdue_days'           => '进线客户超时天数（红色待办卡住几天算超时，默认 1）',
     'wecom.webhook_url'           => '企业微信群机器人地址（群设置→群机器人→添加→复制 Webhook 地址，粘贴到这里）',

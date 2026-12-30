@@ -30,8 +30,17 @@
 const AI_READ_MODEL = 'gpt-6.2-sol';
 /** 复核用的模型：另一个模型独立再读一遍。和上面同一个就没有复核的意义了 */
 const AI_CHECK_MODEL = 'gpt-6.3-astra';
-/** 想用的模型账号没开通 / 太忙时，依次往下换。换了会告诉前端 */
-const AI_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-terra', 'gpt-5.4', 'gpt-4o', 'gpt-4o-mini'];
+/**
+ * 文字用的模型：翻译物品名、合同条款、发票条款，写短视频文案。系统设置「文字模型」留空时用它。
+ * 20261231 拿 45 行编的物品在线上比过：以前的 gpt-4o-mini 翻印尼语只翻了 9 行就停、另外 36 行空着，英文把「内爆」翻成
+ * Internal Explosion Bolt；astra 45 行全翻，用的是印尼五金店的叫法（Watermur、Chain Block、Full Body Harness）；sol 也全翻，但更像直译。
+ */
+const AI_TEXT_MODEL = 'gpt-6.3-astra';
+/**
+ * 想用的模型账号没开通 / 太忙时，依次往下换（识别时换了会告诉前端）。
+ * 只放够用的：再往下的旧模型（gpt-5.4、gpt-4o）会把单价、单位认错，宁可报错让人重试，也不要闷声给一个错的
+ */
+const AI_FALLBACK_MODELS = ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-terra'];
 /** 一次识别最多花多少秒。网站服务器一般到 100 秒就掐断，留点余地 */
 const AI_READ_BUDGET = 88;
 /** 第一遍已经回来了，复核最多再等多少秒 */

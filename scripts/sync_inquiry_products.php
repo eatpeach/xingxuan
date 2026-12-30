@@ -358,7 +358,7 @@ $aiPick = function (array $labels, array $allowed, string $task) use ($cfg, $cat
             $resp = _aiCallOpenAI($cfg, [
                 ['role' => 'system', 'content' => $sys],
                 ['role' => 'user', 'content' => implode("\n", $numbered)],
-            ], ['max_tokens' => 3000, 'model' => 'gpt-4o']);
+            ], ['max_tokens' => 3000]);
             $parsed = json_decode((string) ($resp['choices'][0]['message']['content'] ?? ''), true);
             $r = is_array($parsed['r'] ?? null) ? $parsed['r'] : (is_array($parsed) ? $parsed : []);
         }

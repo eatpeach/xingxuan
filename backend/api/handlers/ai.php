@@ -8,7 +8,7 @@
  *   ai.openai.api_key       API Key（必需）
  *   ai.openai.vision_model  识别模型：认图片、报价单、清单。留空 = AI_READ_MODEL
  *   ai.openai.check_model   复核模型：同一张图再读一遍。留空 = AI_CHECK_MODEL，填 off = 不复核
- *   ai.openai.model         文字模型：翻译、文案这类小活，默认 gpt-4o
+ *   ai.openai.model         文字模型：翻译、文案。留空 = AI_TEXT_MODEL
  *   ai.openai.endpoint      默认 https://api.openai.com/v1/chat/completions
  */
 
@@ -21,7 +21,7 @@ function _aiOpenaiCfg(PDO $pdo): ?array
     $check = trim(getSetting($pdo, 'ai.openai.check_model', ''));
     return [
         'api_key' => $key,
-        'model' => trim(getSetting($pdo, 'ai.openai.model', 'gpt-4o')) ?: 'gpt-4o',
+        'model' => trim(getSetting($pdo, 'ai.openai.model', '')) ?: AI_TEXT_MODEL,
         // 【20261230】留空时用代码里最好的那个，不再跟着文字模型走：
         // 以前跟着走，文字模型设成便宜的 gpt-4o-mini，认图也就跟着用了它，错得没法用
         'vision_model' => trim(getSetting($pdo, 'ai.openai.vision_model', '')) ?: AI_READ_MODEL,
@@ -458,6 +458,21 @@ function _aiCallOpenAI(array $cfg, array $messages, array $opts = []): array
         $r['data']['_wanted_model'] = $r['wanted'];
     }
     return $r['data'];
+}
+
+/**
+ * 几段一起发（翻译几十上百行、整份合同），按原来的顺序返回每一段解析好的 JSON。有一段不成就整个报错，和一段一段发时一样。
+ * 【20261231】以前是发完一段再发下一段。换了好模型以后一段要二十来秒，一百多行的单子排着队等会超时
+ */
+function _aiCallMany(array $cfg, array $list, array $opts = []): array
+{
+    $jobs = array_map(fn ($m) => ['messages' => $m, 'model' => (string) ($opts['model'] ?? $cfg['model']), 'opts' => $opts], array_values($list));
+    $out = [];
+    foreach (_aiRunJobs($cfg, $jobs, microtime(true) + (int) ($opts['timeout'] ?? 85)) as $r) {
+        if (!$r['ok']) jsonError($r['msg'], 500);
+        $out[] = _aiDecodeJson($r['data']);
+    }
+    return $out;
 }
 
 /**

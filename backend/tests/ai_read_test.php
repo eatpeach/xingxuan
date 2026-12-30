@@ -190,13 +190,23 @@ $eq('没余额 → 说人话', $has([$e(429, ['message' => 'You exceeded your cu
 $eq('太忙 → 换一个', $e(429, ['message' => 'Rate limit reached', 'code' => 'rate_limit_exceeded'])['kind'], 'rate');
 $eq('主识别和复核不是同一个模型', AI_READ_MODEL !== AI_CHECK_MODEL, true);
 
+$eq('文字模型、备用名单里都没有旧模型', array_values(array_filter([AI_READ_MODEL, AI_CHECK_MODEL, AI_TEXT_MODEL, ...AI_FALLBACK_MODELS], fn ($m) => !preg_match('/^gpt-([6-9]|\d{2,})[.\-]/', $m))), []);
+// 哪个功能自己写死了一个模型名，以后换模型就会漏掉它
+$old = [];
+foreach (array_merge(glob(dirname(__DIR__) . '/api/handlers/*.php'), glob(dirname(__DIR__, 2) . '/scripts/*.php')) as $f) {
+    foreach (token_get_all((string) file_get_contents($f)) as $t) {
+        if (is_array($t) && $t[0] === T_CONSTANT_ENCAPSED_STRING && preg_match('/^.(gpt-|o\d-|chat-latest)/', $t[1])) $old[] = basename($f) . ' ' . $t[1];
+    }
+}
+$eq('没有哪个功能自己写死模型名', $old, []);
+
 echo "\n10. 等 AI 的时候不占着数据库\n";
 // 查询只取一行、不关游标，会一直占着读事务。等 AI 的十几秒里只要别人存过东西，这边再写就直接报 database is locked，整次识别白做（20261230 上线时撞到）
 $bad = [];
 $checked = 0;
 foreach (glob(dirname(__DIR__) . '/api/handlers/*.php') as $f) {
     foreach (preg_split('/^(?=function )/m', (string) file_get_contents($f)) as $fn) {
-        if (!preg_match('/_ai(CallOpenAI|RunJobs|ReadPages|ReadList|ReadSupplierQuote|MatchLeftover)\(\$/', $fn, $m, PREG_OFFSET_CAPTURE)) continue;
+        if (!preg_match('/(_ai(CallOpenAI|CallMany|RunJobs|ReadPages|ReadList|ReadSupplierQuote|MatchLeftover)|_transByAi|_docTermAiTranslate)\(\$/', $fn, $m, PREG_OFFSET_CAPTURE)) continue;
         $checked++;
         $before = substr($fn, 0, $m[0][1]);
         if (preg_match_all('/\$\w+->fetch(Column)?\(/', $before) > preg_match_all('/->closeCursor\(/', $before)) {

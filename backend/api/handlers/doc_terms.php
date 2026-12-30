@@ -125,6 +125,7 @@ function handle_saveQuoteDocTerms(PDO $pdo, array $input, array $user): void
     $st = $pdo->prepare("SELECT id, doc_terms, invoice_issued_at FROM customer_quotes WHERE id = ?");
     $st->execute([$qid]);
     $q = $st->fetch();
+    $st->closeCursor();   // 下面可能要等 AI 翻译几秒，不关游标会占着读事务，等完再写库就报 database is locked
     if (!$q) jsonError('单据不存在', 404);
     $old = json_decode((string) ($q['doc_terms'] ?? ''), true) ?: [];
 
