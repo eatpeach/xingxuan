@@ -42,6 +42,7 @@ const T: Record<string, [string, string]> = {
   pricing: ['报价中', 'Menunggu harga'], unit_price: ['单价', 'Harga'], amount: ['金额', 'Jumlah'],
   subtotal: ['小计', 'Subtotal'], tax: ['税 VAT', 'PPN'], total: ['合计', 'Total'], quote_no: ['报价单', 'No. Penawaran'],
   adjusting: ['报价正在调整，以跟单最新发给您的为准', 'Penawaran sedang diperbarui, ikuti yang terbaru dari kami'],
+  freight: ['运费', 'Ongkos kirim'], incl_tax: ['已含 VAT', 'Sudah termasuk PPN'], fr_sep: ['运费已单独列出', 'Ongkir dicantumkan terpisah'],
   fr_in: ['运费已含在单价内', 'Ongkir sudah termasuk harga'], fr_absorb: ['免运费', 'Gratis ongkir'], fr_collect: ['运费到付', 'Ongkir dibayar di tempat'],
   pay_wait: ['等待付款', 'Menunggu pembayaran'], pay_done: ['已确认收款', 'Pembayaran diterima'],
   pay_none: ['报价确认后生成订单', 'Pesanan dibuat setelah penawaran disetujui'],
@@ -233,12 +234,20 @@ export default function TrackPage() {
                 </div>
               </div>
             ))}
+            {/* 运费单独列一行（20261230） */}
+            {q && Number(q.freight) > 0 && (
+              <div className="it">
+                <div className="l"><b>{t('freight')}</b></div>
+                <div className="r"><b>{money(q.freight, cur)}</b></div>
+              </div>
+            )}
             {q && (
               <div className="sum">
                 {q.tax_rate > 0 && !q.tax_included && <div><span>{t('subtotal')}</span><span>{money(q.total, cur)}</span></div>}
-                {q.tax_rate > 0 && <div><span>{t('tax')} {+(q.tax_rate * 100).toFixed(2)}%</span><span>{money(q.tax, cur)}</span></div>}
+                {q.tax_rate > 0 && !q.tax_included && <div><span>{t('tax')} {+(q.tax_rate * 100).toFixed(2)}%</span><span>{money(q.tax, cur)}</span></div>}
                 <div className="g"><span>{t('total')}</span><span>{money(q.grand_total, cur)}</span></div>
-                <div className="muted small">{t(q.freight_mode === 'in_price' ? 'fr_in' : q.freight_mode === 'absorb' ? 'fr_absorb' : 'fr_collect')}</div>
+                {q.tax_rate > 0 && q.tax_included && <div className="muted small"><span>{t('incl_tax')} {+(q.tax_rate * 100).toFixed(2)}%</span><span>{money(q.tax, cur)}</span></div>}
+                <div className="muted small">{t(q.freight_mode === 'in_price' ? 'fr_in' : q.freight_mode === 'separate' ? 'fr_sep' : q.freight_mode === 'absorb' ? 'fr_absorb' : 'fr_collect')}</div>
               </div>
             )}
           </div>

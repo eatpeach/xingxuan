@@ -1,4 +1,5 @@
 import { depositByPct, pctText } from '../utils/deposit'
+import { priceFactor } from '../utils/priceBasis'
 import DeliveryNotesTab from './DeliveryNotes'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -181,7 +182,7 @@ export default function OrdersPage() {
       width: 130,
       render: (_, r: any) => (
         <strong>
-          {(r.currency || 'IDR') === 'IDR' ? 'Rp' : '¥'} {Number(r.total_amount).toLocaleString()}
+          {(r.currency || 'IDR') === 'IDR' ? `Rp ${Math.round(Number(r.total_amount)).toLocaleString()}` : `¥ ${Number(r.total_amount).toLocaleString()}`}
         </strong>
       ),
     },
@@ -411,7 +412,9 @@ export function OrderDetail({
   const total = Number(order?.total_amount || 0)
   const grossTotal = Number(order?.gross_total ?? total)
   const payable = Number(order?.payable_total ?? grossTotal)
-  const hasPpn = grossTotal > total + 0.005
+  const hasPpn = Number(order?.tax_rate || 0) > 0 && grossTotal > total + 0.005
+  // 货款给人看取整到盾（含税单入库留了 2 位小数，乘回去才一盾不差）
+  const netShown = order?.currency === 'CNY' ? total : Math.round(total)
   const paidSum = Number(data?.paid_sum || 0)
   const pendingSum = Number(data?.pending_sum || 0)
   const balance = payable - paidSum
@@ -462,7 +465,7 @@ export function OrderDetail({
             <Descriptions.Item label="发票号">{order.invoice_no || '-'}</Descriptions.Item>
             <Descriptions.Item label={hasPpn ? '订单总金额（含 PPN）' : '订单金额'}>
               <strong>{sym} {grossTotal.toLocaleString()}</strong>
-              {hasPpn && <div style={{ fontSize: 12, color: '#8c8c8c' }}>货款 {sym} {total.toLocaleString()} + PPN {sym} {(grossTotal - total).toLocaleString()}</div>}
+              {hasPpn && <div style={{ fontSize: 12, color: '#8c8c8c' }}>货款 {sym} {netShown.toLocaleString()} + PPN {sym} {(Math.round((grossTotal - netShown) * 100) / 100).toLocaleString()}</div>}
             </Descriptions.Item>
             <Descriptions.Item label="已收款">
               <span style={{ color: '#52c41a' }}>{sym} {paidSum.toLocaleString()}</span>
@@ -516,7 +519,7 @@ export function OrderDetail({
                     <div style={{ marginBottom: 10, fontSize: 12, color: '#8c8c8c' }}>
                       按报价明细里每行选中的供应商实时拆分。展开任一行可看该供应商具体供哪几项 —— 下单时照这个给各家发单。
                     </div>
-                    <SupplierBreakdown suppliers={orderSuppliers} currency={order.currency} />
+                    <SupplierBreakdown suppliers={orderSuppliers} currency={order.currency} factor={priceFactor(order)} />
                   </div>
                 ),
               },
@@ -578,7 +581,8 @@ export function OrderDetail({
                         />
                       ) : (
                         <AppendQuoteItemsButton
-                          quote={{ id: order.quote_id, no: order.quote_no, currency: order.currency, status: order.quote_status }}
+                          quote={{ id: order.quote_id, no: order.quote_no, currency: order.currency, status: order.quote_status,
+                            tax_rate: order.tax_rate, tax_included: order.tax_included, price_incl_tax: order.price_incl_tax }}
                           onDone={load}
                         />
                       )}

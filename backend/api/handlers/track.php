@@ -297,21 +297,20 @@ function _trackCustomerQuote(PDO $pdo, int $iid): ?array
         $items[] = ['inquiry_item_id' => (int) $it['inquiry_item_id'], 'name' => (string) $it['product_name'], 'spec' => (string) $it['spec'],
             'qty' => (float) $it['qty'], 'unit' => (string) $it['unit'], 'price' => $unit, 'amount' => $amount];
     }
-    $total = (float) $q['total'];
-    $rate = (float) ($q['tax_rate'] ?? 0);
-    $incl = (int) ($q['tax_included'] ?? 0) === 1;
-    $tax = $rate <= 0 ? 0.0 : ($incl ? $total - $total / (1 + $rate) : $total * $rate);
+    $sum = _quoteCustomerTotals($q);
     return [
         'no' => (string) $q['no'],
         'currency' => (string) ($q['currency'] ?: 'IDR'),
         'sent_at' => (string) ($q['sent_at'] ?? ''),
         'valid_until' => (string) ($q['valid_until'] ?? ''),
         'items' => $items,
-        'total' => $total,
-        'tax_rate' => $rate,
-        'tax_included' => $incl,
-        'tax' => $tax,
-        'grand_total' => $rate <= 0 || $incl ? $total : $total + $tax,
+        // 单独列的那行运费（20261230）；0 = 没有这一行
+        'freight' => $sum['freight'],
+        'total' => $sum['net'],
+        'tax_rate' => $sum['rate'],
+        'tax_included' => $sum['incl'],
+        'tax' => $sum['tax'],
+        'grand_total' => $sum['grand'],
         'freight_mode' => (string) ($q['freight_mode'] ?? 'collect'),
         'adjusting' => in_array($all[0]['status'], ['draft', 'to_review'], true) && (int) $all[0]['id'] !== $shown,
     ];

@@ -183,6 +183,7 @@ switch ($action) {
     case 'getDispatchCoverage': handle_getDispatchCoverage($pdo, $input); break;
     case 'shareLinks':          handle_shareLinks($pdo, $input); break;
     case 'compareInquiry':      handle_compareInquiry($pdo, $input); break;
+    case 'setInquiryPriceBasis': handle_setInquiryPriceBasis($pdo, $input, $user); break;
     case 'uploadInquiryAttachment': handle_uploadInquiryAttachment($pdo, $input); break;
     case 'exportInquiryExcel':  handle_exportInquiryExcel($pdo, $input); break;
 

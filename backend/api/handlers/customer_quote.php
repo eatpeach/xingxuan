@@ -14,6 +14,8 @@ function _loadCustomerQuote(PDO $pdo, int $id): array
     $st->execute([$id]);
     $row = $st->fetch();
     if (!$row) jsonError('报价单不存在', 404);
+    // total 是不含税的；客户一共要付的（含税）直接给出来，别的工具不用自己乘 1.11
+    $row['gross_total'] = _orderGrossOf((float) $row['total'], $row['tax_rate'], $row['tax_included'], (string) $row['currency']);
     $row['markup_strategy'] = $row['markup_strategy'] ? json_decode($row['markup_strategy'], true) : null;
     $st = $pdo->prepare("SELECT * FROM customer_quote_items WHERE quote_id = ? ORDER BY id ASC");
     $st->execute([$id]);
@@ -1097,6 +1099,8 @@ function handle_buildCustomerQuote(PDO $pdo, array $input, array $user): void
     $items = $input['items'] ?? [];
     if (!is_array($items) || empty($items)) jsonError('请至少选择一行');
     $strategy = $input['markup'] ?? ['type' => 'flat_pct', 'value' => (float) getSetting($pdo, 'default_markup_pct', '15')];
+    // 请求里的成本价 / 加价金额 / 运费是含税还是不含税（20261230）。$pf = 1.11 或 1；下面加价一律在「填的那种口径」里算，入库再换成不含税
+    [$incl, $pf] = priceInclFromInput($input, $inq);
 
     $hideDefault = getSettingBool($pdo, 'hide_supplier_brand_default', true);
 
@@ -1124,7 +1128,7 @@ function handle_buildCustomerQuote(PDO $pdo, array $input, array $user): void
         if (!isset($inqItems[$iiid])) jsonError("明细 {$iiid} 不属于该询价单");
         $src = isset($li['source_supplier_quote_item_id']) ? ($srcMap[(int) $li['source_supplier_quote_item_id']] ?? null) : null;
         $cost = isset($li['cost_price']) && $li['cost_price'] !== '' ? (float) $li['cost_price']
-              : ($src ? (float) $src['supplier_price'] : 0.0);
+              : ($src ? priceShown((float) $src['supplier_price'], $pf) : 0.0);
         $qty = isset($li['qty']) && $li['qty'] !== '' ? (float) $li['qty'] : (float) $inqItems[$iiid]['qty'];
         $calcLines[] = [
             'inquiry_item_id' => $iiid,
@@ -1183,9 +1187,10 @@ function handle_buildCustomerQuote(PDO $pdo, array $input, array $user): void
 
     $freightModeIn = array_key_exists('freight_mode', $input) ? freightMode($input['freight_mode']) : freightMode($inq['freight_mode'] ?? 'collect');
     $freightAmountIn = $freightModeIn === 'collect' ? 0.0
-        : max(0.0, (float) (array_key_exists('freight_amount', $input) ? $input['freight_amount'] : ($inq['freight_amount'] ?? 0)));
+        : (array_key_exists('freight_amount', $input) ? priceStored(max(0.0, (float) $input['freight_amount']), $pf) : max(0.0, (float) ($inq['freight_amount'] ?? 0)));
     // 记回商机，下次重新生成时默认还是这个
-    $pdo->prepare("UPDATE inquiries SET freight_mode = ?, freight_amount = ? WHERE id = ?")->execute([$freightModeIn, $freightAmountIn, $iid]);
+    $pdo->prepare("UPDATE inquiries SET freight_mode = ?, freight_amount = ?, price_incl_tax = ? WHERE id = ?")->execute([$freightModeIn, $freightAmountIn, $incl, $iid]);
+    if ($incl) $strategy['price_incl_tax'] = 1;   // 加价模板里的固定金额是含税的，留个记号
 
     $replacedNos = array_column($scan['quotes'], 'no');
     $pdo->prepare("DELETE FROM customer_quotes WHERE inquiry_id = ?")->execute([$iid]);
@@ -1193,8 +1198,8 @@ function handle_buildCustomerQuote(PDO $pdo, array $input, array $user): void
     $no = nextCustomerQuoteNo($pdo);
     $st = $pdo->prepare("INSERT INTO customer_quotes
         (no, inquiry_id, customer_id, status, markup_strategy, total, valid_until, remark, created_by, tax_included, tax_rate, currency, production_cycle,
-         freight_mode, freight_amount, payment_channel, payment_account_id)
-        VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+         freight_mode, freight_amount, price_incl_tax, payment_channel, payment_account_id)
+        VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     $st->execute([
         $no,
         $iid,
@@ -1211,6 +1216,7 @@ function handle_buildCustomerQuote(PDO $pdo, array $input, array $user): void
         // 运费在「供应商报价」页生成报价时选（前端带 freight_mode / freight_amount）；没带就沿用商机上存的
         $freightModeIn,
         $freightAmountIn,
+        $incl,
         (string) ($inq['payment_channel'] ?? ''),
         !empty($inq['payment_account_id']) ? (int) $inq['payment_account_id'] : null,
     ]);
@@ -1233,9 +1239,9 @@ function handle_buildCustomerQuote(PDO $pdo, array $input, array $user): void
             $m['spec'],
             $m['unit'],
             $cl['qty'],
-            $cl['cost_price'],
-            $cl['sell_price'],
-            $cl['markup_amount'],
+            priceStored((float) $cl['cost_price'], $pf),
+            priceStored((float) $cl['sell_price'], $pf),
+            priceStored((float) $cl['markup_amount'], $pf),
             $m['lead_time'],
             $m['remark'],
         ]);
@@ -1251,7 +1257,9 @@ function handle_buildCustomerQuote(PDO $pdo, array $input, array $user): void
     jsonOk([
         'id' => $qid,
         'no' => $no,
-        'total' => $total,
+        'total' => $total,            // 不含税
+        'gross_total' => _orderGrossOf($total, $taxRate, $taxIncluded, $currency),   // 客户一共要付的（含税）
+        'price_incl_tax' => $incl,
         'replaced' => $replacedNos,   // 被本次覆盖掉的旧报价单号
     ]);
 }
@@ -1306,6 +1314,9 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
     // 提交后锁定（20261112）：销售只能「追加物料」走审批；管理员可直接改（下面强制写原因）
     quoteRequireEditable($pdo, $q, $user);
 
+    // 填的是含税价还是不含税价（20261230）。改完这张单就按这个口径走；下面入库前先换成不含税
+    [$incl, $pf] = priceInclFromInput($input, $q);
+
     // 校验并标准化明细
     $valid = [];
     foreach ($items as $it) {
@@ -1316,6 +1327,8 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
         if ($qty <= 0) jsonError("「{$name}」数量必须大于 0");
         if ($sell < 0) jsonError("「{$name}」单价不能为负");
         $cost = isset($it['cost_price']) && $it['cost_price'] !== '' ? (float) $it['cost_price'] : 0.0;
+        $sell = priceStored($sell, $pf);
+        $cost = priceStored($cost, $pf);
         $valid[] = [
             'inquiry_item_id' => (int) ($it['inquiry_item_id'] ?? 0),
             'product_name' => $name,
@@ -1343,14 +1356,16 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
 
     // 运费方式 / 总运费：前端带了就改，没带沿用报价单上的
     $freightMode = array_key_exists('freight_mode', $input) ? freightMode($input['freight_mode']) : freightMode($q['freight_mode'] ?? 'collect');
-    $freightAmount = array_key_exists('freight_amount', $input) ? max(0.0, (float) $input['freight_amount']) : (float) ($q['freight_amount'] ?? 0);
+    $freightAmount = array_key_exists('freight_amount', $input) ? priceStored(max(0.0, (float) $input['freight_amount']), $pf) : (float) ($q['freight_amount'] ?? 0);
+    $basisChanged = $incl !== (int) ($q['price_incl_tax'] ?? 0) && (float) ($q['tax_rate'] ?? 0) > 0;
 
     /* 【20261223】只改了成本 → 只存成本，不重算、不作废发票、不用填原因。
      * 以前在这里改成本（比如当初售价、成本填成一样的，后来才知道真实成本），一保存就把已开的发票作废，
      * 只能重开。成本客户看不到，单据上一个字都不变，没有理由作废。
      * 判断标准：行数、顺序、每行的 产品 / 规格 / 单位 / 数量 / 单价 / 品牌型号 / 货期 / 备注、运费方式和金额全都没变。
-     * 有任何一项变了，照旧走下面的完整修改（重算运费、作废发票、要填原因）。 */
-    $costOnly = quoteCostOnlyChanges($q, $oldItems, $valid, $freightMode, $freightAmount);
+     * 有任何一项变了，照旧走下面的完整修改（重算运费、作废发票、要填原因）。
+     * 含税价 / 不含税价换了一种（20261230）：单据上印的单价全变了，也算完整修改。 */
+    $costOnly = $basisChanged ? null : quoteCostOnlyChanges($q, $oldItems, $valid, $freightMode, $freightAmount);
     if ($costOnly !== null) {
         quoteSaveCosts($pdo, $qid, $costOnly, $user, '在「修改报价单」里');
         jsonOk([
@@ -1371,13 +1386,6 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
     if (($wasPaid || $isWon) && $reason === '') {
         jsonError('这张报价单已成交/已收款，修改必须填写原因');
     }
-    $preview = freightAllocate(
-        array_map(fn ($v) => ['qty' => $v['qty'], 'price' => $v['sell_price']], $valid),
-        $freightMode === 'in_price' ? $freightAmount : 0.0,
-        (string) ($q['currency'] ?? 'IDR')
-    );
-    $totalAfter = $preview['total'];
-
     // 关联订单（若已成交）
     $stO = $pdo->prepare("SELECT id, no, total_amount FROM orders WHERE quote_id = ? LIMIT 1");
     $stO->execute([$qid]);
@@ -1415,8 +1423,9 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
             ]);
         }
 
-        $pdo->prepare("UPDATE customer_quotes SET freight_mode = ?, freight_amount = ? WHERE id = ?")
-            ->execute([$freightMode, $freightAmount, $qid]);
+        $pdo->prepare("UPDATE customer_quotes SET freight_mode = ?, freight_amount = ?, price_incl_tax = ? WHERE id = ?")
+            ->execute([$freightMode, $freightAmount, $incl, $qid]);
+        if ($basisChanged) $pdo->prepare("UPDATE inquiries SET price_incl_tax = ? WHERE id = ?")->execute([$incl, (int) $q['inquiry_id']]);
         // 按新明细重新分摊运费，写回含运费单价 / 小计 / 总价，并同步订单金额
         // （不同步的话收款进度 / 应收预警全是错的）
         $totalAfter = quoteApplyFreight($pdo, $qid);
@@ -1477,6 +1486,9 @@ function handle_updateQuoteItems(PDO $pdo, array $input, array $user): void
         'total_before' => $totalBefore,
         'total_after' => $totalAfter,
         'diff' => $totalAfter - $totalBefore,
+        // 客户一共要付的（含税）：改前 / 改后
+        'gross_before' => _orderGrossOf($totalBefore, $q['tax_rate'] ?? 0, $q['tax_included'] ?? 0, (string) ($q['currency'] ?? 'IDR')),
+        'gross_after' => _orderGrossOf($totalAfter, $q['tax_rate'] ?? 0, $q['tax_included'] ?? 0, (string) ($q['currency'] ?? 'IDR')),
         'items_count' => count($valid),
         'order_synced' => $order ? $order['no'] : null,
         'was_paid' => $wasPaid,
@@ -1492,11 +1504,13 @@ function quoteCostOnlyChanges(array $q, array $oldItems, array $valid, string $f
 {
     if (count($oldItems) !== count($valid)) return null;
     if (freightMode($q['freight_mode'] ?? 'collect') !== $freightMode) return null;
-    $oldFreight = $freightMode === 'collect' ? 0.0 : (float) ($q['freight_amount'] ?? 0);
-    $newFreight = $freightMode === 'collect' ? 0.0 : $freightAmount;
+    // 含税单拿含税数比（2 位小数）：库里是 ÷1.11 不取整的长小数，页面上来回换算过，直接比不含税的会差一丁点
+    $f = priceFactor($q);
+    $oldFreight = $freightMode === 'collect' ? 0.0 : priceShown((float) ($q['freight_amount'] ?? 0), $f);
+    $newFreight = $freightMode === 'collect' ? 0.0 : priceShown($freightAmount, $f);
     if (abs($oldFreight - $newFreight) > 1e-6) return null;
     $str = fn ($v) => trim((string) ($v ?? ''));
-    $num = fn ($a, $b) => abs((float) $a - (float) $b) < 1e-9;
+    $num = fn ($a, $b) => abs(priceShown((float) $a, $f) - priceShown((float) $b, $f)) < 1e-9;
     $changes = [];
     foreach (array_values($oldItems) as $i => $o) {
         $v = $valid[$i];
@@ -1612,7 +1626,8 @@ function handle_updateQuoteFreight(PDO $pdo, array $input, array $user): void
     if (!$q) jsonError('报价单不存在', 404);
     quoteRequireEditable($pdo, $q, $user);
     $mode = freightMode($input['freight_mode'] ?? 'collect');
-    $amount = $mode === 'collect' ? 0.0 : max(0.0, (float) ($input['freight_amount'] ?? 0));
+    [, $pf] = priceInclFromInput($input, $q);     // 运费填的是含税还是不含税；这里不改报价单本身的口径
+    $amount = $mode === 'collect' ? 0.0 : priceStored(max(0.0, (float) ($input['freight_amount'] ?? 0)), $pf);
     $before = (float) $q['total'];
     $locked = quoteIsLocked($pdo, $q);
     $reason = trim((string) ($input['reason'] ?? ''));
@@ -1623,14 +1638,18 @@ function handle_updateQuoteFreight(PDO $pdo, array $input, array $user): void
         $pdo->prepare("UPDATE customer_quotes SET freight_mode = ?, freight_amount = ? WHERE id = ?")->execute([$mode, $amount, $qid]);
         $pdo->prepare("UPDATE inquiries SET freight_mode = ?, freight_amount = ? WHERE id = ?")->execute([$mode, $amount, (int) $q['inquiry_id']]);
         $after = quoteApplyFreight($pdo, $qid);
-        $voided = abs($after - $before) > 0.001 ? _quoteVoidInvoice($pdo, $q, '运费变更') : '';
+        // 「加进单价」和「单独列一行」互换：总价一样，但单据上每行单价都变了，客户手上那张对不上，也要作废重开
+        $oldMode = freightMode($q['freight_mode'] ?? 'collect');
+        $reshaped = $mode !== $oldMode && in_array($mode, ['in_price', 'separate'], true) && in_array($oldMode, ['in_price', 'separate'], true);
+        $voided = abs($after - $before) > 0.001 || $reshaped ? _quoteVoidInvoice($pdo, $q, '运费变更') : '';
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         throw $e;
     }
     opLog($pdo, 'customer_quote', $qid, 'update_freight', "{$mode} {$amount} " . number_format($before) . '→' . number_format($after) . ' ' . $reason, (int) $user['id']);
-    jsonOk(['total_before' => $before, 'total_after' => $after, 'invoice_voided' => $voided]);
+    jsonOk(['total_before' => $before, 'total_after' => $after, 'invoice_voided' => $voided,
+        'gross_after' => _orderGrossOf($after, $q['tax_rate'] ?? 0, $q['tax_included'] ?? 0, (string) ($q['currency'] ?? 'IDR'))]);
 }
 
 

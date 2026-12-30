@@ -71,6 +71,7 @@ function handle_appendQuoteItems(PDO $pdo, array $input, array $user): void
     if (($q['status'] ?? '') === 'to_review') jsonError('上一批追加的物料还在待审批，审批完成后再追加');
     if (!quoteIsLocked($pdo, $q)) jsonError('这张报价单还没提交，直接用「修改报价单」改就行');
 
+    [, $pf] = priceInclFromInput($input, $q);     // 填的是含税价还是不含税价（20261230），入库换成不含税
     $items = $input['items'] ?? [];
     if (!is_array($items) || !$items) jsonError('请至少填一行要追加的物料');
     $valid = [];
@@ -81,7 +82,8 @@ function handle_appendQuoteItems(PDO $pdo, array $input, array $user): void
         $sell = (float) ($it['sell_price'] ?? 0);
         if ($qty <= 0) jsonError("「{$name}」数量必须大于 0");
         if ($sell < 0) jsonError("「{$name}」单价不能为负");
-        $cost = (float) ($it['cost_price'] ?? 0);
+        $sell = priceStored($sell, $pf);
+        $cost = priceStored((float) ($it['cost_price'] ?? 0), $pf);
         $valid[] = [
             'product_name' => $name,
             'spec' => trim((string) ($it['spec'] ?? '')),

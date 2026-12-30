@@ -124,7 +124,7 @@ function handle_listOrders(PDO $pdo, array $input, array $user): void
     $page = pageInt($input['page'] ?? 1, 1);
     $size = pageInt($input['page_size'] ?? 20, 20, 1, 200);
     $sql = "SELECT o.*, c.name AS customer_name, c.short_name AS customer_short_name, c.code AS customer_code,
-                   q.no AS quote_no, q.invoice_no, q.paid_at AS invoice_paid_at, q.tax_rate, q.tax_included,
+                   q.no AS quote_no, q.invoice_no, q.paid_at AS invoice_paid_at, q.tax_rate, q.tax_included, q.price_incl_tax,
                    COALESCE(q.invoice_pph_amount, 0) AS pph_withheld,
                    (SELECT COUNT(*) FROM contracts WHERE order_id = o.id) AS contracts_count,
                    (SELECT COUNT(*) FROM contracts WHERE order_id = o.id AND status='signed') AS contracts_signed,
@@ -210,7 +210,7 @@ function _loadOrder(PDO $pdo, int $id): array
     $st = $pdo->prepare("SELECT o.*, c.name AS customer_name, c.short_name AS customer_short_name,
                                 c.code AS customer_code, c.company AS customer_company, c.phone AS customer_phone,
                                 q.no AS quote_no, q.status AS quote_status, q.invoice_no, q.invoice_due_at, q.paid_at AS quote_paid_at,
-                                q.tax_rate, q.tax_included, q.total AS quote_total, q.invoice_amount, COALESCE(q.invoice_pph_amount, 0) AS pph_withheld,
+                                q.tax_rate, q.tax_included, q.price_incl_tax, q.total AS quote_total, q.invoice_amount, COALESCE(q.invoice_pph_amount, 0) AS pph_withheld,
                                 s.name AS salesperson_name
                          FROM orders o
                          LEFT JOIN customers c ON c.id = o.customer_id
@@ -319,10 +319,18 @@ function _defaultContractClauses(array $order, PDO $pdo): array
     $net = (float) $order['total_amount'];
     $taxRate = (float) ($q['tax_rate'] ?? 0);
     if ($taxRate > 0 && empty($q['tax_included'])) {
-        $taxAmt = round($net * $taxRate, 2);
         $pct = rtrim(rtrim(number_format($taxRate * 100, 2), '0'), '.');
-        $amtCn = "货款 " . $money($net) . "（不含 PPN），PPN {$pct}% " . $money($taxAmt) . "，本合同总金额（含 PPN）为 " . $money($net + $taxAmt) . "。";
-        $amtId = "Nilai barang " . $money($net) . " (belum termasuk PPN), PPN {$pct}% " . $money($taxAmt) . ", sehingga total nilai kontrak (termasuk PPN) adalah " . $money($net + $taxAmt) . ".";
+        if (priceInclOn($q)) {
+            // 按含税价报的单（20261230）：先写客户认得的含税总额，再写其中多少是税
+            $grand = _orderGrossOf($net, $taxRate, 0, (string) $order['currency']);
+            $taxPart = $grand - round($net, $order['currency'] === 'CNY' ? 2 : 0);
+            $amtCn = "本合同总金额（含 PPN {$pct}%）为 " . $money($grand) . "，其中不含 PPN 的货款 " . $money($net) . "，PPN " . $money($taxPart) . "。";
+            $amtId = "Total nilai kontrak (termasuk PPN {$pct}%) adalah " . $money($grand) . ", terdiri dari nilai barang belum termasuk PPN " . $money($net) . " dan PPN " . $money($taxPart) . ".";
+        } else {
+            $taxAmt = round($net * $taxRate, 2);
+            $amtCn = "货款 " . $money($net) . "（不含 PPN），PPN {$pct}% " . $money($taxAmt) . "，本合同总金额（含 PPN）为 " . $money($net + $taxAmt) . "。";
+            $amtId = "Nilai barang " . $money($net) . " (belum termasuk PPN), PPN {$pct}% " . $money($taxAmt) . ", sehingga total nilai kontrak (termasuk PPN) adalah " . $money($net + $taxAmt) . ".";
+        }
     } else {
         $amtCn = "本合同总金额为 {$amt}" . ($taxRate > 0 ? '，已包含 PPN。' : '，不涉及 PPN。');
         $amtId = "Total nilai kontrak ini adalah {$amt}" . ($taxRate > 0 ? ', sudah termasuk PPN.' : ', tidak dikenakan PPN.');

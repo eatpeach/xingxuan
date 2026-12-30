@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Input, InputNumber, Modal, Space, Table, Tag, Timeline, Typography, message } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { api } from '../../api'
+import { grossOf, priceFactor, priceShown } from '../../utils/priceBasis'
 
 /**
  * 报价单锁定 + 追加物料（20261112）
@@ -36,6 +37,9 @@ export function AppendQuoteItemsButton({ quote, onDone }: { quote: any; onDone: 
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
   const cur = quote?.currency || 'IDR'
+  // 这张单按含税价报的，追加的也填含税价（20261230）
+  const incl = priceFactor(quote) > 1
+  const taxTag = Number(quote?.tax_rate || 0) > 0 && !Number(quote?.tax_included || 0) ? (incl ? '（含税）' : '（不含税）') : ''
   const pendingReview = quote?.status === 'to_review'
   const upd = (i: number, patch: any) => setRows((p) => p.map((r, idx) => (idx === i ? { ...r, ...patch } : r)))
   const addTotal = rows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.sell_price) || 0), 0)
@@ -46,7 +50,7 @@ export function AppendQuoteItemsButton({ quote, onDone }: { quote: any; onDone: 
     if (valid.some((r) => Number(r.qty) <= 0)) return message.warning('数量必须大于 0')
     setSaving(true)
     try {
-      const r = await api.post('appendQuoteItems', { quote_id: quote.id, items: valid, reason: reason.trim() })
+      const r = await api.post('appendQuoteItems', { quote_id: quote.id, items: valid, price_incl_tax: incl ? 1 : 0, reason: reason.trim() })
       message.success(`已追加 ${r.count} 项，报价单进入「待审批」，管理员通过后生效`, 6)
       if (r.invoice_voided) {
         Modal.warning({
@@ -104,8 +108,8 @@ export function AppendQuoteItemsButton({ quote, onDone }: { quote: any; onDone: 
             { title: '规格', width: 150, render: (_: any, r: any, i: number) => <Input size="small" value={r.spec} onChange={(e) => upd(i, { spec: e.target.value })} /> },
             { title: '数量 *', width: 90, render: (_: any, r: any, i: number) => <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.qty} onChange={(v) => upd(i, { qty: Number(v ?? 0) })} /> },
             { title: '单位', width: 70, render: (_: any, r: any, i: number) => <Input size="small" value={r.unit} onChange={(e) => upd(i, { unit: e.target.value })} /> },
-            { title: '成本价', width: 120, render: (_: any, r: any, i: number) => <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.cost_price} onChange={(v) => upd(i, { cost_price: Number(v ?? 0) })} /> },
-            { title: '单价 *', width: 120, render: (_: any, r: any, i: number) => <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.sell_price} onChange={(v) => upd(i, { sell_price: Number(v ?? 0) })} /> },
+            { title: `成本价${taxTag}`, width: taxTag ? 130 : 120, render: (_: any, r: any, i: number) => <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.cost_price} onChange={(v) => upd(i, { cost_price: Number(v ?? 0) })} /> },
+            { title: `单价${taxTag} *`, width: taxTag ? 130 : 120, render: (_: any, r: any, i: number) => <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.sell_price} onChange={(v) => upd(i, { sell_price: Number(v ?? 0) })} /> },
             { title: '小计', width: 120, align: 'right' as const, render: (_: any, r: any) => money(cur, (Number(r.qty) || 0) * (Number(r.sell_price) || 0)) },
             { title: '备注', render: (_: any, r: any, i: number) => <Input size="small" value={r.remark} onChange={(e) => upd(i, { remark: e.target.value })} /> },
             { title: '', width: 40, render: (_: any, __: any, i: number) => <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={() => setRows((p) => p.filter((_, x) => x !== i))} /> },
@@ -136,6 +140,9 @@ export function QuoteAppendPanel({ quote, onDone }: { quote: any; onDone: () => 
   const [logs, setLogs] = useState<any[]>([])
   const [saving, setSaving] = useState(false)
   const cur = quote?.currency || 'IDR'
+  // 日志里存的是不含税数：单价按这张单的口径显示，总额显示客户一共要付的（含税）
+  const price = (n: any) => money(cur, priceShown(Number(n) || 0, priceFactor(quote)))
+  const pay = (n: any) => money(cur, grossOf(Number(n) || 0, quote?.tax_rate, quote?.tax_included, cur))
   const pendingReview = quote?.status === 'to_review'
 
   const loadLogs = () =>
@@ -191,11 +198,11 @@ export function QuoteAppendPanel({ quote, onDone }: { quote: any; onDone: () => 
                 <div style={{ marginBottom: 8 }}>
                   {lastAppend.items.map((it: any, i: number) => (
                     <div key={i} style={{ fontSize: 12 }}>
-                      + {it.product_name} {it.spec} · {it.qty} {it.unit} × {money(cur, it.sell_price)}
+                      + {it.product_name} {it.spec} · {it.qty} {it.unit} × {price(it.sell_price)}
                     </div>
                   ))}
                   <div style={{ fontSize: 12, marginTop: 4 }}>
-                    报价总额 {money(cur, lastAppend.total_before)} → <b>{money(cur, lastAppend.total_after)}</b>
+                    客户一共付 {pay(lastAppend.total_before)} → <b>{pay(lastAppend.total_after)}</b>
                     {lastAppend.remark ? ` · ${lastAppend.remark}` : ''}
                   </div>
                 </div>
@@ -231,13 +238,13 @@ export function QuoteAppendPanel({ quote, onDone }: { quote: any; onDone: () => 
                     <span>{l.user_name}</span>
                     <span className="muted">{String(l.created_at).slice(0, 16)}</span>
                     <span className="muted">
-                      {money(cur, l.total_before)} → {money(cur, l.total_after)}
+                      客户付 {pay(l.total_before)} → {pay(l.total_after)}
                     </span>
                   </Space>
                   {l.action === 'append' &&
                     l.items.map((it: any, i: number) => (
                       <div key={i} className="muted">
-                        + {it.product_name} {it.spec} · {it.qty} {it.unit} × {money(cur, it.sell_price)}
+                        + {it.product_name} {it.spec} · {it.qty} {it.unit} × {price(it.sell_price)}
                       </div>
                     ))}
                   {l.remark && <div className="muted">说明：{l.remark}</div>}

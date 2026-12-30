@@ -26,9 +26,12 @@ import { ArrowLeftOutlined, InfoCircleOutlined, SaveOutlined } from '@ant-design
 import dayjs from 'dayjs'
 import { api } from '../api'
 import { DragHandle, OrderNoInput, dndStyles, reorder, useRowDnd } from '../utils/rowDnd'
-import { freightAllocate } from '../utils/freight'
+import { freightCharged } from '../utils/freight'
 import type { FreightMode } from '../utils/freight'
+import { amountShown, moneyOf, priceShown } from '../utils/priceBasis'
 import { FreightPicker } from './inquiry/DealTerms'
+import { DividedByTaxHint, PayLine, PriceBasisSwitch, convertPrice } from './inquiry/PriceBasis'
+import type { BasisHow } from './inquiry/PriceBasis'
 
 interface Offer {
   supplier_quote_item_id: number
@@ -102,6 +105,14 @@ export default function InquiryComparePage({
   const [productionCycle, setProductionCycle] = useState<string>('15-20 个工作日')
   // 运费在这里定（20261112）：到付 / 加进单价（按金额权重分摊）/ 我方承担
   const [freight, setFreight] = useState<{ mode: FreightMode; amount: number }>({ mode: 'collect', amount: 0 })
+  // 价格填的是含税价还是不含税价（20261230）。这一页所有价格（供应商报价、成本、加价、运费）都是「填的那种口径」；
+  // 接口给的是不含税数，读进来时换算，提交时带 price_incl_tax 由后端换回去
+  const [incl, setIncl] = useState(false)
+  const [rate, setRate] = useState(0)
+  const f = incl && rate > 0 ? 1 + rate : 1
+  const taxTag = rate > 0 ? (incl ? '（含税）' : '（不含税）') : ''
+  const shownRows = (list: Row[], k: number): Row[] =>
+    k > 1 ? list.map((r) => ({ ...r, offers: r.offers.map((o) => ({ ...o, supplier_price: priceShown(Number(o.supplier_price) || 0, k) })) })) : list
 
   /**
    * 行顺序拖拽（20260824）：这张表的每一行就是 inquiry_items，
@@ -116,7 +127,7 @@ export default function InquiryComparePage({
   const afterAssign = async (res: any, priced: Record<number, { price: number; lead_time: string }>) => {
     // 重新拉供应商报价（只换 offers，不动已经调好的加价 / 数量 / 顺序），并自动选中刚指定的这家
     const cmp = await api.get('compareInquiry', { id: inquiryId })
-    const fresh: Row[] = cmp.rows || []
+    const fresh: Row[] = shownRows(cmp.rows || [], f)
     const offersById: Record<number, Offer[]> = {}
     for (const r of fresh) offersById[r.inquiry_item_id] = r.offers
     setRows((prev) => {
@@ -191,8 +202,13 @@ export default function InquiryComparePage({
         setDefaultPct(pct)
         setFlatPct(pct)
         setCurrency(cmp.currency === 'CNY' ? 'CNY' : 'IDR')
-        setFreight({ mode: (cmp.freight_mode || 'collect') as FreightMode, amount: Number(cmp.freight_amount || 0) })
-        const cmpRows: Row[] = cmp.rows || []
+        const taxRate = Number(cmp.tax_rate || 0)
+        const on = Number(cmp.price_incl_tax || 0) === 1 && taxRate > 0
+        const k = on ? 1 + taxRate : 1
+        setRate(taxRate)
+        setIncl(on)
+        setFreight({ mode: (cmp.freight_mode || 'collect') as FreightMode, amount: amountShown(Number(cmp.freight_amount || 0), k, cmp.currency) })
+        const cmpRows: Row[] = shownRows(cmp.rows || [], k)
         setRows(cmpRows)
         // 初始化每行：默认选最低价
         const init: Record<number, LineState> = {}
@@ -217,16 +233,17 @@ export default function InquiryComparePage({
             const row = cmpRows.find((r) => r.inquiry_item_id === qi.inquiry_item_id)
             if (!row) continue
             const stillThere = row.offers.some((o) => o.supplier_quote_item_id === qi.source_supplier_quote_item_id)
+            const cost = priceShown(Number(qi.cost_price), k)
             // 报价单上没记供货来源（老数据被清过）：成本价和某家报价一样，就认它
-            const samePrice = row.offers.find((o) => Math.abs(Number(o.supplier_price) - Number(qi.cost_price)) < 0.01)
-            const add = Math.round((Number(qi.sell_price) - Number(qi.cost_price)) * 100) / 100
+            const samePrice = row.offers.find((o) => Math.abs(Number(o.supplier_price) - cost) < 0.01)
+            const add = Math.round((priceShown(Number(qi.sell_price), k) - cost) * 100) / 100
             if (Math.abs(add) > 0.001) anyMarkup = true
             init[qi.inquiry_item_id] = {
               inquiry_item_id: qi.inquiry_item_id,
               picked: stillThere ? qi.source_supplier_quote_item_id : (samePrice?.supplier_quote_item_id ?? null),
               show_brand: !!qi.show_brand,
               qty: Number(qi.qty),
-              cost_price: Number(qi.cost_price),
+              cost_price: cost,
               lead_time: qi.lead_time || '',
               pct_or_fixed: add,
             }
@@ -245,6 +262,38 @@ export default function InquiryComparePage({
       alive = false
     }
   }, [inquiryId])
+
+  /**
+   * 换口径（20261230）。先落库（商机记住口径；keep 时供应商报价按新口径重新入库），再把页面上的数换过来。
+   * convert：价格没变，换一种写法（33,783.78 → 37,500）；keep：数字不变，当初填的就是另一种口径。
+   */
+  const changeBasis = async (to: boolean, how: BasisHow) => {
+    try {
+      await api.post('setInquiryPriceBasis', { inquiry_id: inquiryId, price_incl_tax: to ? 1 : 0, how })
+      if (how === 'convert') {
+        const c = (n: number) => (n > 0 ? convertPrice(n, to, rate) : n < 0 ? -convertPrice(-n, to, rate) : 0)
+        setLines((prev) => {
+          const next: Record<number, LineState> = {}
+          for (const [id, l] of Object.entries(prev)) {
+            next[Number(id)] = {
+              ...l, cost_price: c(Number(l.cost_price) || 0),
+              pct_or_fixed: strategy === 'per_item_fixed' && l.pct_or_fixed != null ? c(Number(l.pct_or_fixed)) : l.pct_or_fixed,
+            }
+          }
+          return next
+        })
+        setFreight((p) => ({ ...p, amount: currency === 'CNY' ? c(p.amount) : Math.round(c(p.amount)) }))
+      }
+      setIncl(to)
+      const cmp = await api.get('compareInquiry', { id: inquiryId })
+      const offers: Record<number, Offer[]> = {}
+      for (const r of shownRows(cmp.rows || [], to ? 1 + rate : 1)) offers[r.inquiry_item_id] = r.offers
+      setRows((prev) => prev.map((r) => ({ ...r, offers: offers[r.inquiry_item_id] || r.offers })))
+      message.success(to ? '已改成按含税价填，合计就是各行相加' : `已改成按不含税价填，合计上另加 ${+(rate * 100).toFixed(2)}%`)
+    } catch (e: any) {
+      message.error(e?.response?.data?.message || e?.message || '没改成，请重试')
+    }
+  }
 
   // 实时算价（前端镜像 backend 的 applyMarkup 逻辑）
   const calc = useMemo(() => {
@@ -278,12 +327,14 @@ export default function InquiryComparePage({
     const ls = rows
       .filter((r) => lines[r.inquiry_item_id])
       .map((r) => ({ qty: Number(lines[r.inquiry_item_id].qty || 0), price: calc.detail[r.inquiry_item_id]?.sell || 0 }))
-    const res = freightAllocate(ls, freight.mode === 'in_price' ? freight.amount : 0, currency)
+    const money = moneyOf(ls, freight.mode, freight.amount, f, currency)
+    const res = money.shown
     const ids = rows.filter((r) => lines[r.inquiry_item_id]).map((r) => r.inquiry_item_id)
     const byId: Record<number, (typeof res.lines)[number]> = {}
     ids.forEach((id, i) => (byId[id] = res.lines[i]))
-    return { ...res, byId }
-  }, [rows, lines, calc, freight, currency])
+    // total_shown：货品 + 运费（填的那种口径）；net：不含税总额（入库的）
+    return { ...res, byId, total_shown: money.total_shown, net: money.total }
+  }, [rows, lines, calc, freight, currency, f])
 
   /**
    * 当前选价涉及哪几家供应商（20260824）
@@ -446,12 +497,14 @@ export default function InquiryComparePage({
         production_cycle: productionCycle,
         freight_mode: freight.mode,
         freight_amount: freight.mode === 'collect' ? 0 : freight.amount,
+        // 成本、加价金额、运费填的是含税还是不含税
+        price_incl_tax: f > 1 ? 1 : 0,
         // 上面弹窗已经让操作者确认过空订单/发票会重开，后端凭这个放行（没有它会 409）
         confirm_overwrite: 1,
       })
       const replaced = (data.replaced || []) as string[]
       message.success(
-        `已生成 ${data.no}，总价 ${Number(data.total).toLocaleString()}` +
+        `已生成 ${data.no}，客户一共付 ${sym} ${Number(data.gross_total ?? data.total).toLocaleString()}${rate > 0 ? '（含税）' : ''}` +
           (replaced.length ? `，已覆盖旧报价 ${replaced.join('、')}` : ''),
       )
       if (embedded) {
@@ -580,7 +633,7 @@ export default function InquiryComparePage({
       ),
     },
     {
-      title: '成本价',
+      title: `成本价${taxTag}`,
       width: 170,
       render: (_: any, r: Row) => (
         <InputNumber
@@ -597,7 +650,7 @@ export default function InquiryComparePage({
       ),
     },
     {
-      title: strategy === 'per_item_fixed' ? '加固定金额' : '本行 %',
+      title: strategy === 'per_item_fixed' ? `加固定金额${taxTag}` : '本行 %',
       width: 110,
       render: (_: any, r: Row) => {
         if (strategy === 'none') return <span style={{ color: '#999' }}>不加价</span>
@@ -612,8 +665,8 @@ export default function InquiryComparePage({
       },
     },
     {
-      title: '售价',
-      width: 110,
+      title: `售价${taxTag}`,
+      width: taxTag ? 130 : 110,
       render: (_: any, r: Row) => (
         <strong style={{ color: '#1677ff' }}>
           {sym} {(calc.detail[r.inquiry_item_id]?.sell ?? 0).toLocaleString()}
@@ -683,11 +736,11 @@ export default function InquiryComparePage({
               />
             </label>
           )}
-          <Tooltip title="货币 / 含税 / 税率沿用所选供应商报价的设置">
-            <Tag color="blue" style={{ cursor: 'help', marginInlineEnd: 0 }}>
-              货币 · 税点 沿用供应商
-            </Tag>
-          </Tooltip>
+          {rate <= 0 && (
+            <Tooltip title="这个商机没有加 PPN。要加税：商机「概览」右上角「编辑」里把税点打开">
+              <Tag style={{ cursor: 'help', marginInlineEnd: 0 }}>不加 PPN</Tag>
+            </Tooltip>
+          )}
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>报价有效期</Typography.Text>
             <InputNumber
@@ -717,21 +770,35 @@ export default function InquiryComparePage({
               </Button>
             </Tooltip>
           </label>
+          {rate > 0 && (
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexBasis: '100%' }}>
+              <Typography.Text type="secondary" style={{ fontSize: 13, paddingTop: 5, whiteSpace: 'nowrap', width: 66, flexShrink: 0 }}>价格填的是</Typography.Text>
+              <div>
+                <PriceBasisSwitch
+                  incl={incl} rate={rate} currency={currency}
+                  prices={Object.values(calc.detail).map((d) => d.sell)}
+                  onChange={changeBasis}
+                />
+                <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 4 }}>
+                  {incl
+                    ? '成本价、加价、运费都填含税数，报价单上印的就是这些数，合计 = 各行相加，不再另外加税'
+                    : `成本价、加价、运费都填不含税数，报价单在合计上另加 ${+(rate * 100).toFixed(2)}%。报给客户的是含税价就选右边那个，不用自己除以 ${1 + rate}`}
+                </div>
+                <DividedByTaxHint incl={incl} rate={rate} currency={currency} prices={Object.values(calc.detail).map((d) => d.sell)} onFix={() => changeBasis(true, 'convert')} style={{ marginTop: 8 }} />
+              </div>
+            </div>
+          )}
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexBasis: '100%' }}>
-            <Typography.Text type="secondary" style={{ fontSize: 13, paddingTop: 5, whiteSpace: 'nowrap' }}>运费方式</Typography.Text>
-            <FreightPicker value={freight} onChange={setFreight} currency={currency} />
+            <Typography.Text type="secondary" style={{ fontSize: 13, paddingTop: 5, whiteSpace: 'nowrap', width: 66, flexShrink: 0 }}>运费方式</Typography.Text>
+            <FreightPicker value={freight} onChange={setFreight} currency={currency} taxTag={taxTag} />
           </div>
-          <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'baseline', gap: 8 }}>
-            <Typography.Text type="secondary" style={{ fontSize: 13 }}>预计报价总额</Typography.Text>
-            <span style={{ fontSize: 20, fontWeight: 700, color: '#1d57e0', fontVariantNumeric: 'tabular-nums' }}>
-              {sym} {freightCalc.total.toLocaleString()}
-            </span>
-            {freight.mode === 'in_price' && freight.amount > 0 && (
+          <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '4px 14px' }}>
+            {freightCharged(freight.mode) && freight.amount > 0 && (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                （货品 {sym} {freightCalc.goods_total.toLocaleString()} + 运费 {sym} {freightCalc.freight.toLocaleString()}
-                {freightCalc.rounding > 0 ? ` + 单价凑整 ${sym} ${freightCalc.rounding.toLocaleString()}` : ''}，按金额占比分摊进单价，单价凑到整百）
+                货品 {sym} {freightCalc.goods_total.toLocaleString()} + 运费 {sym} {freight.amount.toLocaleString()}{taxTag}
               </Typography.Text>
             )}
+            <PayLine net={freightCalc.net} rate={rate} incl={incl} currency={currency} size={20} />
           </span>
         </div>
       </ProCard>
@@ -780,6 +847,8 @@ export default function InquiryComparePage({
             lines={lines}
             preselect={assignFor || []}
             sym={sym}
+            incl={f > 1}
+            taxTag={taxTag}
             onClose={() => setAssignFor(null)}
             onDone={afterAssign}
           />
@@ -883,6 +952,8 @@ function AssignSupplierModal({
   lines,
   preselect,
   sym,
+  incl,
+  taxTag,
   onClose,
   onDone,
 }: {
@@ -892,6 +963,9 @@ function AssignSupplierModal({
   lines: Record<number, LineState>
   preselect: number[]
   sym: string
+  /** 成本价填的是含税数 */
+  incl: boolean
+  taxTag: string
   onClose: () => void
   onDone: (res: any, priced: Record<number, { price: number; lead_time: string }>) => void
 }) {
@@ -951,6 +1025,7 @@ function AssignSupplierModal({
       const res = await api.post('assignSupplierToItems', {
         inquiry_id: inquiryId,
         supplier_id: supplierId,
+        price_incl_tax: incl ? 1 : 0,
         items: selected.map((id) => ({ inquiry_item_id: id, supplier_price: Number(prices[id]), lead_time: leads[id] || '' })),
       })
       onDone(res, priced)
@@ -1030,8 +1105,8 @@ function AssignSupplierModal({
                 ),
             },
             {
-              title: `成本价（${sym}）`,
-              width: 150,
+              title: `成本价${taxTag}(${sym})`,
+              width: 170,
               render: (_: any, r: Row) => (
                 <InputNumber
                   size="small"
@@ -1061,7 +1136,7 @@ function AssignSupplierModal({
           ]}
         />
         <div style={{ textAlign: 'right' }}>
-          已勾 {selected.length} 行，成本合计 <b>{sym} {Math.round(total).toLocaleString()}</b>
+          已勾 {selected.length} 行，成本合计{taxTag} <b>{sym} {Math.round(total).toLocaleString()}</b>
         </div>
       </Space>
     </Modal>

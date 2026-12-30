@@ -118,6 +118,12 @@ const T = {
   // 运费方式（20261112）
   freightCollect: { cn: '运费：到付', en: 'Freight: Collect (paid by buyer on delivery)', id: 'Ongkos kirim: dibayar penerima' },
   freightFree: { cn: '运费：免运费', en: 'Freight: Free shipping', id: 'Ongkos kirim: gratis' },
+  // 按含税价报的单 / 运费单独列一行（20261230）
+  inclTag: { cn: '含税', en: 'incl. VAT', id: 'termasuk PPN' },
+  freightRow: { cn: '运费', en: 'Freight', id: 'Ongkos kirim' },
+  freightSeparate: { cn: '运费已单独列出', en: 'Freight is listed as a separate item', id: 'Ongkos kirim dicantumkan terpisah' },
+  inclNet: { cn: '其中不含税金额', en: 'Of which excl. VAT', id: 'Nilai sebelum PPN' },
+  inclTax: { cn: '其中税额', en: 'Of which tax', id: 'Nilai pajak' },
   freightIncluded: { cn: '单价已含运费', en: 'Unit prices include freight', id: 'Harga satuan sudah termasuk ongkos kirim' },
   // 客户直付工厂：不印我方任何银行账号
   payToFactory: {

@@ -10,13 +10,18 @@ export default function SupplierBreakdown({
   suppliers,
   currency,
   compact,
+  factor = 1,
 }: {
   suppliers: any[]
   currency?: string
   compact?: boolean
+  /** 按含税价报的单 = 1.11（20261230）：采购价、售价显示含税数，和报价时填的一样；毛利仍是不含税的 */
+  factor?: number
 }) {
   const sym = currency === 'CNY' ? '¥' : 'Rp'
   const fmt = (n: number) => `${sym} ${Math.round(Number(n) || 0).toLocaleString()}`
+  const fmtP = (n: number) => fmt((Number(n) || 0) * factor)
+  const tag = factor > 1 ? '（含税）' : ''
   const list = suppliers || []
 
   if (list.length === 0) {
@@ -52,16 +57,16 @@ export default function SupplierBreakdown({
                   ),
                 },
                 {
-                  title: '采购单价',
-                  width: 120,
-                  align: 'right' as const,
-                  render: (_: any, r: any) => fmt(r.cost_price),
-                },
-                {
-                  title: '采购小计',
+                  title: `采购单价${tag}`,
                   width: 130,
                   align: 'right' as const,
-                  render: (_: any, r: any) => <strong>{fmt(r.line_cost)}</strong>,
+                  render: (_: any, r: any) => fmtP(r.cost_price),
+                },
+                {
+                  title: `采购小计${tag}`,
+                  width: 140,
+                  align: 'right' as const,
+                  render: (_: any, r: any) => <strong>{fmtP(r.line_cost)}</strong>,
                 },
               ]}
             />
@@ -81,26 +86,26 @@ export default function SupplierBreakdown({
           },
           { title: '行数', dataIndex: 'lines', width: 70, align: 'right' as const },
           {
-            title: '采购成本',
+            title: `采购成本${tag}`,
             width: 150,
             align: 'right' as const,
             render: (_: any, g: any) => (
-              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmt(g.cost_total)}</span>
+              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtP(g.cost_total)}</span>
             ),
           },
           ...(compact
             ? []
             : [
                 {
-                  title: '对客售价',
+                  title: `对客售价${tag}`,
                   width: 150,
                   align: 'right' as const,
                   render: (_: any, g: any) => (
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmt(g.sell_total)}</span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtP(g.sell_total)}</span>
                   ),
                 },
                 {
-                  title: '毛利',
+                  title: factor > 1 ? '毛利（不含税）' : '毛利',
                   width: 150,
                   align: 'right' as const,
                   render: (_: any, g: any) => {
@@ -123,14 +128,15 @@ export default function SupplierBreakdown({
         ]}
         summary={() => (
           <Table.Summary.Row>
-            <Table.Summary.Cell index={0}><strong>合计</strong></Table.Summary.Cell>
+            {/* 第一格要跨过展开按钮那一列，不然后面的合计全都错位一格 */}
+            <Table.Summary.Cell index={0} colSpan={2}><strong>合计</strong></Table.Summary.Cell>
             <Table.Summary.Cell index={1} align="right">
               <strong>{list.reduce((s, g) => s + Number(g.lines || 0), 0)}</strong>
             </Table.Summary.Cell>
-            <Table.Summary.Cell index={2} align="right"><strong>{fmt(costAll)}</strong></Table.Summary.Cell>
+            <Table.Summary.Cell index={2} align="right"><strong>{fmtP(costAll)}</strong></Table.Summary.Cell>
             {!compact && (
               <>
-                <Table.Summary.Cell index={3} align="right"><strong>{fmt(sellAll)}</strong></Table.Summary.Cell>
+                <Table.Summary.Cell index={3} align="right"><strong>{fmtP(sellAll)}</strong></Table.Summary.Cell>
                 <Table.Summary.Cell index={4} align="right">
                   <strong style={{ color: '#52c41a' }}>{fmt(sellAll - costAll)}</strong>
                 </Table.Summary.Cell>

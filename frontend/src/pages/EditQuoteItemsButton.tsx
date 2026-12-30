@@ -3,9 +3,12 @@ import { Alert, Button, Input, InputNumber, Modal, Space, Table, Tag, Timeline, 
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { DragHandle, OrderNoInput, dndStyles, reorder, useRowDnd } from '../utils/rowDnd'
-import { freightAllocate } from '../utils/freight'
+import { freightCharged } from '../utils/freight'
 import type { FreightMode } from '../utils/freight'
+import { amountShown, grossOf, inclOn, moneyOf, priceShown } from '../utils/priceBasis'
 import { FreightPicker } from './inquiry/DealTerms'
+import { DividedByTaxHint, PayLine, PriceBasisSwitch, convertPrice } from './inquiry/PriceBasis'
+import type { BasisHow } from './inquiry/PriceBasis'
 import { costingLine, costingQuoteType, costingSummary, costingTaxDivisor, fmtCostingPct, summaryText } from '../utils/costing'
 
 /**
@@ -17,6 +20,9 @@ import { costingLine, costingQuoteType, costingSummary, costingTaxDivisor, fmtCo
  * 20261223：只改了成本（客户看得到的产品、数量、单价、运费都没动）→ 只存成本，
  * 售价、总额、发票都不动，也不用填原因（后端 quoteCostOnlyChanges 同一个判断）。
  * 改了别的才是完整修改：重算运费、已开的发票作废、成交 / 收款后的单必须填原因。
+ *
+ * 20261230：可以直接填含税价。表里的成本价、单价、运费都是「填的那种口径」（incl = 含税），
+ * 接口给的 / 库里存的是不含税数，读进来时换算，提交时带 price_incl_tax 由后端换回去。
  */
 export default function EditQuoteItemsButton({
   quote,
@@ -39,12 +45,18 @@ export default function EditQuoteItemsButton({
   // 运费方式 / 总运费（20261112）：改动明细或运费都实时重新分摊
   const [freightMode, setFreightMode] = useState<FreightMode>('collect')
   const [freightAmount, setFreightAmount] = useState(0)
+  // 单价填的是含税价还是不含税价（20261230）
+  const [incl, setIncl] = useState(false)
   // 打开时的样子：用来判断这次是不是只改了成本
-  const [orig, setOrig] = useState<{ rows: any[]; mode: FreightMode; amount: number } | null>(null)
+  const [orig, setOrig] = useState<{ rows: any[]; mode: FreightMode; amount: number; incl: boolean } | null>(null)
 
   const cur = detail?.currency || quote?.currency || 'IDR'
   const sym = cur === 'CNY' ? '¥' : 'Rp'
   const fmt = (n: number) => `${sym} ${Math.round(n).toLocaleString()}`
+  // 税率：不涉税的单、存量「价内含税」的老单都没有「含税价 / 不含税价」可选
+  const rate = Number(detail?.tax_included || 0) ? 0 : Number(detail?.tax_rate || 0)
+  const f = incl && rate > 0 ? 1 + rate : 1
+  const taxTag = rate > 0 ? (incl ? '（含税）' : '（不含税）') : ''
 
   const isPaid = !!(detail?.paid_at || quote?.paid_at)
   const isWon = (detail?.deal_status || quote?.deal_status) === 'won'
@@ -54,6 +66,7 @@ export default function EditQuoteItemsButton({
   const { costOnly, costChanged } = useMemo(() => {
     if (!orig) return { costOnly: false, costChanged: 0 }
     const valid = rows.filter((r) => String(r.product_name || '').trim())
+    if (incl !== orig.incl) return { costOnly: false, costChanged: 0 }
     const sameFreight =
       freightMode === orig.mode && (freightMode === 'collect' || Math.abs((Number(freightAmount) || 0) - (Number(orig.amount) || 0)) < 1e-6)
     if (!sameFreight || valid.length !== orig.rows.length) return { costOnly: false, costChanged: 0 }
@@ -72,25 +85,26 @@ export default function EditQuoteItemsButton({
       if (!n(a.cost_price, o.cost_price)) changed++
     }
     return { costOnly: true, costChanged: changed }
-  }, [rows, orig, freightMode, freightAmount])
+  }, [rows, orig, freightMode, freightAmount, incl])
   // 只改成本不用填原因
   const reasonRequired = (isPaid || isWon) && !costOnly
 
   const oldTotal = Number(detail?.total ?? quote?.total ?? 0)
-  // 和后端同一套算法：只有「加进单价」把运费摊进客户价格
-  const alloc = freightAllocate(
-    rows.map((r) => ({ qty: Number(r.qty) || 0, price: Number(r.sell_price) || 0 })),
-    freightMode === 'in_price' ? freightAmount : 0,
-    cur,
-  )
+  // 和后端同一套算法：总价 = 货品 + 运费，一盾不差；只有「加进单价」把运费摊进客户价格。alloc 里全是「填的那种口径」的数
+  const calc = moneyOf(rows.map((r) => ({ qty: Number(r.qty) || 0, price: Number(r.sell_price) || 0 })), freightMode, freightAmount, f, cur)
+  const alloc = calc.shown
   const inPrice = freightMode === 'in_price' && freightAmount > 0
-  // 只改成本时总额原样不动（不重算运费，老单子也不会换成新的分摊规则）
-  const newTotal = costOnly ? oldTotal : alloc.total
-  const diff = newTotal - oldTotal
+  // 只改成本时总额原样不动（不重算运费，老单子也不会换成新的分摊规则）。newTotal 是不含税的
+  const newTotal = costOnly ? oldTotal : calc.total
+  // 客户一共要付的（含税）：改前 / 改后
+  const oldPay = grossOf(oldTotal, rate, 0, cur)
+  const newPay = grossOf(newTotal, rate, 0, cur)
+  const diff = newPay - oldPay
   // 内部核算（20261217）：毛利只算货品（分摊运费前的单价 − 成本），改数量 / 单价 / 成本时实时重算；成本没填的行不当 0 去算
   const qType = costingQuoteType(detail?.markup_strategy)
   const taxDiv = costingTaxDivisor(detail?.tax_included, detail?.tax_rate)
-  const cLines = rows.map((r) => costingLine(r, qType, taxDiv))
+  // 毛利一律按不含税算：含税单先把单价和成本都换成不含税
+  const cLines = rows.map((r) => costingLine(f > 1 ? { ...r, sell_price: Number(r.sell_price || 0) / f, cost_price: Number(r.cost_price || 0) / f } : r, qType, taxDiv))
   const cSum = costingSummary(cLines)
   const cText = summaryText(cSum, cur)
   const fmt2 = (n: number) => (cur === 'CNY' ? `¥ ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : fmt(n))
@@ -103,16 +117,20 @@ export default function EditQuoteItemsButton({
         api.get('listQuoteRevisions', { quote_id: quote.id }).catch(() => ({ items: [] })),
       ])
       setDetail(d.data)
+      const on = inclOn(d.data)
+      const k = on ? 1 + Number(d.data.tax_rate) : 1
+      const freight = amountShown(Number(d.data.freight_amount || 0), k, d.data.currency)
+      setIncl(on)
       setFreightMode((d.data.freight_mode || 'collect') as FreightMode)
-      setFreightAmount(Number(d.data.freight_amount || 0))
+      setFreightAmount(freight)
       const loaded = (d.data.items || []).map((it: any) => ({
           inquiry_item_id: it.inquiry_item_id,
           product_name: it.product_name || '',
           spec: it.spec || '',
           unit: it.unit || '件',
           qty: Number(it.qty) || 1,
-          cost_price: Number(it.cost_price) || 0,
-          sell_price: Number(it.sell_price) || 0,
+          cost_price: priceShown(Number(it.cost_price) || 0, k),
+          sell_price: priceShown(Number(it.sell_price) || 0, k),
           source_supplier_quote_item_id: it.source_supplier_quote_item_id || null,
           brand_display: it.brand_display || '',
           model_display: it.model_display || '',
@@ -121,7 +139,7 @@ export default function EditQuoteItemsButton({
           remark: it.remark || '',
         }))
       setRows(loaded)
-      setOrig({ rows: loaded, mode: (d.data.freight_mode || 'collect') as FreightMode, amount: Number(d.data.freight_amount || 0) })
+      setOrig({ rows: loaded, mode: (d.data.freight_mode || 'collect') as FreightMode, amount: freight, incl: on })
       setRevisions(rev.items || [])
       setReason('')
     } finally {
@@ -132,6 +150,16 @@ export default function EditQuoteItemsButton({
   useEffect(() => {
     if (open) load()
   }, [open])
+
+  // 换口径：convert 价格不变、换一种写法；keep 数字不变、当初就是按另一种口径填的
+  const changeBasis = (to: boolean, how: BasisHow) => {
+    if (how === 'convert') {
+      const c = (n: any) => (Number(n) > 0 ? convertPrice(Number(n), to, rate) : Number(n) || 0)
+      setRows((p) => p.map((r) => ({ ...r, cost_price: c(r.cost_price), sell_price: c(r.sell_price) })))
+      setFreightAmount((n) => (cur === 'CNY' ? c(n) : Math.round(c(n))))
+    }
+    setIncl(to)
+  }
 
   const upd = (i: number, patch: any) =>
     setRows((p) => p.map((r, idx) => (idx === i ? { ...r, ...patch } : r)))
@@ -155,6 +183,8 @@ export default function EditQuoteItemsButton({
         reason: reason.trim(),
         freight_mode: freightMode,
         freight_amount: freightMode === 'collect' ? 0 : freightAmount,
+        // 上面的单价、成本、运费是含税还是不含税，后端照这个换算
+        price_incl_tax: f > 1 ? 1 : 0,
       })
       if (r.cost_only) {
         message.success(r.changed ? `只改了成本：已保存 ${r.changed} 行，售价、总额、发票都没动` : '没有改动', 6)
@@ -162,7 +192,8 @@ export default function EditQuoteItemsButton({
         onSaved()
         return
       }
-      const d = Number(r.diff || 0)
+      const [payBefore, payAfter] = [Number(r.gross_before ?? r.total_before), Number(r.gross_after ?? r.total_after)]
+      const d = payAfter - payBefore
       // 已开票的单改了明细，后端会把原发票作废 —— 这事必须说死，
       // 不然客户手上还是旧发票，金额对不上照旧打款
       if (r.invoice_voided) {
@@ -174,7 +205,7 @@ export default function EditQuoteItemsButton({
         })
       }
       message.success(
-        `已保存（第 ${r.rev_no} 次修改）：${fmt(Number(r.total_before))} → ${fmt(Number(r.total_after))}` +
+        `已保存（第 ${r.rev_no} 次修改）：客户一共付 ${fmt(payBefore)} → ${fmt(payAfter)}` +
           (d !== 0 ? `，${d > 0 ? '增加' : '减少'} ${fmt(Math.abs(d))}` : '') +
           (r.order_synced ? `；订单 ${r.order_synced} 金额已同步` : ''),
         6,
@@ -244,6 +275,21 @@ export default function EditQuoteItemsButton({
               )
             )}
 
+            {rate > 0 && (
+              <div>
+                <Typography.Text strong style={{ marginRight: 8 }}>单价填的是</Typography.Text>
+                <div style={{ marginTop: 6 }}>
+                  <PriceBasisSwitch incl={incl} rate={rate} currency={cur} prices={rows.map((r) => Number(r.sell_price) || 0)} onChange={changeBasis} />
+                  <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 4 }}>
+                    {incl
+                      ? '下面的成本价、单价、运费都填含税数，报价单和发票上印的就是这些数，合计 = 各行相加，不再另外加税'
+                      : `下面的成本价、单价、运费都填不含税数，报价单和发票在合计上另加 ${+(rate * 100).toFixed(2)}%`}
+                  </div>
+                </div>
+                <DividedByTaxHint incl={incl} rate={rate} currency={cur} prices={rows.map((r) => Number(r.sell_price) || 0)} onFix={() => changeBasis(true, 'convert')} style={{ marginTop: 8 }} />
+              </div>
+            )}
+
             <div>
               <Typography.Text strong style={{ marginRight: 8 }}>运费方式</Typography.Text>
               <div style={{ marginTop: 6 }}>
@@ -254,6 +300,7 @@ export default function EditQuoteItemsButton({
                     setFreightAmount(v.amount)
                   }}
                   currency={cur}
+                  taxTag={taxTag}
                 />
               </div>
               {freightMode === 'in_price' && freightAmount > 0 && alloc.unallocated && (
@@ -312,16 +359,16 @@ export default function EditQuoteItemsButton({
                 {
                   // 成本价（20261126）：客户增减货品后供应商那边的价也常跟着变，以前这里改不了成本，
                   // 只能回对比表重新生成 —— 那会把订单和发票号一起删掉。现在直接在这改。
-                  title: `成本价(${sym})`,
-                  width: 120,
+                  title: `成本价${taxTag}(${sym})`,
+                  width: 130,
                   render: (_: any, r: any, i: number) => (
                     <InputNumber size="small" min={0} value={r.cost_price} style={{ width: '100%' }}
                       onChange={(v) => upd(i, { cost_price: Number(v ?? 0) })} />
                   ),
                 },
                 {
-                  title: `单价(${sym}) *`,
-                  width: 130,
+                  title: `单价${taxTag}(${sym}) *`,
+                  width: 140,
                   render: (_: any, r: any, i: number) => (
                     <InputNumber size="small" min={0} value={r.sell_price} style={{ width: '100%' }}
                       onChange={(v) => upd(i, { sell_price: Number(v ?? 0) })} />
@@ -377,9 +424,9 @@ export default function EditQuoteItemsButton({
                     return (
                       <div>
                         <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{fmt2(l?.subtotal || 0)}</strong>
-                        {l && Math.abs(l.tail) > 0.0001 && (
-                          <div style={{ fontSize: 11, color: '#d46b08' }}>
-                            凑不平，含尾差 {l.tail > 0 ? '+' : '−'}{fmt2(Math.abs(l.tail)).replace(/^(Rp|¥) /, '')}
+                        {l && Math.abs(l.tail) >= (cur === 'CNY' ? 0.005 : 0.5) && (
+                          <div style={{ fontSize: 11, color: '#d46b08' }} title="运费摊进单价除不尽，零头放在这一行的小计里（总价没错）。想每行都是 单价 × 数量，运费改选「单独列一行」">
+                            凑不平，含零头 {l.tail > 0 ? '+' : '−'}{fmt2(Math.abs(l.tail)).replace(/^(Rp|¥) /, '')}
                           </div>
                         )}
                       </div>
@@ -425,10 +472,9 @@ export default function EditQuoteItemsButton({
                     添加一行
                   </Button>
                   <Space size={16} wrap>
-                    {inPrice && (
+                    {freightCharged(freightMode) && freightAmount > 0 && (
                       <span className="muted" style={{ fontSize: 12 }}>
-                        货品 {fmt2(alloc.goods_total)} + 运费 {fmt2(alloc.freight)}
-                        {alloc.rounding > 0 && <span title="单价凑到整百（便宜小件凑到整十 / 1 盾），不少收运费，凑整多出来的这点钱算在这单运费里"> + 单价凑整 {fmt2(alloc.rounding)}</span>}
+                        货品 {fmt2(alloc.goods_total)} + 运费 {fmt2(freightMode === 'separate' ? calc.freight_line : alloc.freight)}{taxTag}
                       </span>
                     )}
                     <span
@@ -438,13 +484,11 @@ export default function EditQuoteItemsButton({
                     >
                       货品毛利 {cSum.complete ? `${fmt2(cSum.profit_total || 0)}（${cText.pct}）` : cText.profit}
                       {cSum.complete && freightMode === 'absorb' && freightAmount > 0
-                        ? `，扣掉我方承担的运费后 ${fmt2((cSum.profit_total || 0) - freightAmount)}`
+                        ? `，扣掉我方承担的运费后 ${fmt2((cSum.profit_total || 0) - freightAmount / f)}`
                         : ''}
                     </span>
-                    <span className="muted" style={{ fontSize: 12 }}>原金额 {fmt(oldTotal)}</span>
-                    <span style={{ fontSize: 15 }}>
-                      新金额 <strong style={{ color: '#1d57e0' }}>{fmt(newTotal)}</strong>
-                    </span>
+                    {Math.abs(diff) > 0.001 && <span className="muted" style={{ fontSize: 12 }}>原来客户付 {fmt(oldPay)}</span>}
+                    <PayLine net={newTotal} rate={rate} incl={incl} currency={cur} />
                     {Math.abs(diff) > 0.001 && (
                       <Tag color={diff > 0 ? 'red' : 'green'} style={{ marginInlineEnd: 0 }}>
                         {diff > 0 ? '+' : '−'} {fmt(Math.abs(diff))}
@@ -480,7 +524,7 @@ export default function EditQuoteItemsButton({
                         <Space size={6} wrap>
                           <Tag style={{ marginInlineEnd: 0 }}>v{rv.rev_no}</Tag>
                           <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                            {fmt(Number(rv.total_before))} → <strong>{fmt(Number(rv.total_after))}</strong>
+                            客户付 {fmt(grossOf(Number(rv.total_before), rate, 0, cur))} → <strong>{fmt(grossOf(Number(rv.total_after), rate, 0, cur))}</strong>
                           </span>
                           {rv.was_paid ? <Tag color="red" style={{ marginInlineEnd: 0 }}>收款后改动</Tag> : null}
                         </Space>

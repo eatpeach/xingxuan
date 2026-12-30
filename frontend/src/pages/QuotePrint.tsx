@@ -5,7 +5,8 @@ import { DownloadOutlined, FileExcelOutlined, PictureOutlined } from '@ant-desig
 import { api } from '../api'
 import { exportPaperPdf } from '../utils/pdfExport'
 import ItemTranslateModal from './inquiry/ItemTranslate'
-import { checkQuoteDoc } from '../utils/docCheck'
+import { checkQuoteDoc, docLine, docTotals } from '../utils/docCheck'
+import { inclOn } from '../utils/priceBasis'
 import { currencyLabel, getPrintLang, PRINT_LANGS, pt, setPrintLang, itemName, itemSpec, itemBrand, itemModel, unitText, untranslatedCount, type PrintLang } from './printI18n'
 // @ts-ignore
 import html2canvas from 'html2canvas'
@@ -94,15 +95,21 @@ export default function QuotePrintPage() {
   }
   if (!data) return <div style={{ padding: 24 }}>{pt(lang, 'quoteNotFound')}</div>
 
-  const total = Number(data.total || 0)
   const currency = (data.currency || 'IDR') as 'IDR' | 'CNY'
-  const taxIncluded = !!Number(data.tax_included ?? 1)
   const taxRate = Number(data.tax_rate ?? 0.11)
+  // 合计怎么印都由 docTotals 定（和发票、合同、进度页、Excel 同一套）。
+  // priceIncl：按含税价报的单（20261230）——单价、金额两列就是含税数，各行加起来正好是合计
+  const sums = docTotals(data)
+  const priceIncl = inclOn(data)
+  const taxIncluded = sums.basis === 'incl'
   const sym = currency === 'IDR' ? 'Rp' : '¥'
   const fmt = (n: number) =>
     currency === 'IDR'
       ? Math.round(n).toLocaleString('id-ID')
       : n.toLocaleString(undefined, { minimumFractionDigits: 2 })
+  // 含税单的单价带零头（1,234.5）就照实印出来，不然客户拿印出来的单价去乘会对不上；其余照旧取整
+  const fmtUnit = (n: number) =>
+    inclOn(data) && currency === 'IDR' && Math.abs(n - Math.round(n)) > 0.004 ? n.toLocaleString('id-ID', { maximumFractionDigits: 2 }) : fmt(n)
   // 总价是含税或不含税的最终总价；为了显示税额需要拆出净额和税额
   // 税率 0 视为「这单不涉税」：不拆净额/税额，合计就是总价
   // 逐行交期：一行都没填就不印这一列，保持老报价单版式原样（之前调过右边裁切，不要再动列宽）
@@ -112,10 +119,7 @@ export default function QuotePrintPage() {
   // 运费（20261112）：加进单价时客户只看含运费单价；到付 / 免运费在说明里注明
   const freightMode = data.freight_mode || 'collect'
   const inPrice = freightMode === 'in_price'
-  const unitPrice = (it: any) => Number(inPrice && it.price_with_freight != null ? it.price_with_freight : it.sell_price)
-  const lineAmount = (it: any) =>
-    inPrice && it.line_total != null ? Number(it.line_total) : Number(it.sell_price) * Number(it.qty)
-  const freightKey = inPrice ? 'freightIncluded' : freightMode === 'absorb' ? 'freightFree' : 'freightCollect'
+  const freightKey = inPrice ? 'freightIncluded' : freightMode === 'separate' ? 'freightSeparate' : freightMode === 'absorb' ? 'freightFree' : 'freightCollect'
   const isFactory = data.payment_channel === 'factory'
   // 出门前自检：金额对不上就不许导出 / 打印（20261113）
   const docProblems = checkQuoteDoc(data)
@@ -125,9 +129,9 @@ export default function QuotePrintPage() {
   const acct = data.payment_account
 
   const hasTax = taxRate > 0
-  const netAmount = !hasTax ? total : taxIncluded ? total / (1 + taxRate) : total
-  const taxAmount = !hasTax ? 0 : taxIncluded ? total - netAmount : total * taxRate
-  const grandTotal = !hasTax || taxIncluded ? total : total + taxAmount
+  const { net: netAmount, tax: taxAmount, grand: grandTotal } = sums
+  const vatPct = `VAT ${(taxRate * 100).toFixed((taxRate * 100) % 1 === 0 ? 0 : 2)}%`
+  const inclTag = priceIncl ? <><br /><span style={{ fontWeight: 400, fontSize: 11 }}>{L('inclTag')}</span></> : null
 
   // 与发票页同一套实现（html2canvas 截图 → 按 A4 分页，换页点避开字和表格行），避免再引入 html2pdf.js
   const exportPdf = async () => {
@@ -304,8 +308,8 @@ export default function QuotePrintPage() {
               <th style={{ width: 150 }}>{L('colSpec')}</th>
               <th style={{ width: 82 }} className="center">{L('colQty')}</th>
               {hasLeadTime && <th style={{ width: 96 }} className="center">{L('colLeadTime')}</th>}
-              <th style={{ width: 118 }} className="num">{L('colUnitPrice')}({sym})</th>
-              <th style={{ width: 128 }} className="num">{L('colAmount')}({sym})</th>
+              <th style={{ width: 118 }} className="num">{L('colUnitPrice')}({sym}){inclTag}</th>
+              <th style={{ width: 128 }} className="num">{L('colAmount')}({sym}){inclTag}</th>
             </tr>
           </thead>
           <tbody>
@@ -327,23 +331,33 @@ export default function QuotePrintPage() {
                   {hasLeadTime && (
                     <td className="center">{it.lead_time || data.production_cycle || '-'}</td>
                   )}
-                  <td className="num">{fmt(unitPrice(it))}</td>
-                  <td className="num">{fmt(lineAmount(it))}</td>
+                  <td className="num">{fmtUnit(docLine(data, it).unit)}</td>
+                  <td className="num">{fmt(docLine(data, it).amount)}</td>
                 </tr>
               )
             })}
+            {/* 运费单独列一行（20261230）：货品单价原样不动 */}
+            {sums.freight > 0 && (
+              <tr>
+                <td className="center">{data.items.length + 1}</td>
+                <td>{L('freightRow')}</td>
+                <td>-</td>
+                <td className="center">-</td>
+                {hasLeadTime && <td className="center">-</td>}
+                <td className="num">-</td>
+                <td className="num">{fmt(sums.freight)}</td>
+              </tr>
+            )}
             {/* 税率 0 = 这单不涉税：净额和税额两行都不印，只留一行合计，
                 否则会出现「小计 = 合计、税额 VAT 0% = 0」这种废话行 */}
-            {hasTax && (
+            {hasTax && !priceIncl && (
               <>
                 <tr className="q-sum" data-pdf-group="totals">
                   <td colSpan={sumSpan} className="num">{L('subtotalExTax')}</td>
                   <td className="num">{fmt(netAmount)}</td>
                 </tr>
                 <tr className="q-sum" data-pdf-group="totals">
-                  <td colSpan={sumSpan} className="num">
-                    {L('taxAmount')} · VAT {(taxRate * 100).toFixed((taxRate * 100) % 1 === 0 ? 0 : 2)}%
-                  </td>
+                  <td colSpan={sumSpan} className="num">{L('taxAmount')} · {vatPct}</td>
                   <td className="num">{fmt(taxAmount)}</td>
                 </tr>
               </>
@@ -355,6 +369,19 @@ export default function QuotePrintPage() {
               </td>
               <td className="num">{sym} {fmt(grandTotal)}</td>
             </tr>
+            {/* 含税单：先印合计（上面各行相加正好是它），再说明其中多少是税 */}
+            {priceIncl && (
+              <>
+                <tr className="q-sum" data-pdf-group="totals">
+                  <td colSpan={sumSpan} className="num">{L('inclNet')}</td>
+                  <td className="num">{fmt(netAmount)}</td>
+                </tr>
+                <tr className="q-sum" data-pdf-group="totals">
+                  <td colSpan={sumSpan} className="num">{L('inclTax')} · {vatPct}</td>
+                  <td className="num">{fmt(taxAmount)}</td>
+                </tr>
+              </>
+            )}
           </tbody>
         </table>
 

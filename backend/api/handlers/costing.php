@@ -24,7 +24,8 @@ function handle_getQuoteCosting(PDO $pdo, array $input): void
  * 为什么不走「修改报价单」：那个接口会重算运费、同步订单金额、已开票的还会把发票作废——
  * 补一个成本不该有这些后果。成本是内部数，不出现在任何给客户的单据上。
  *
- * 输入：quote_id, costs: [{item_id, cost_price}]（cost_price 留空 / 0 = 没填）
+ * 输入：quote_id, costs: [{item_id, cost_price}]（cost_price 留空 / 0 = 没填），
+ *       price_incl_tax（1 = 填的是含税成本；按含税价报的单必须带，入库换成不含税）
  */
 function handle_saveQuoteCosts(PDO $pdo, array $input, array $user): void
 {
@@ -32,6 +33,10 @@ function handle_saveQuoteCosts(PDO $pdo, array $input, array $user): void
     if (!$qid) jsonError('请指定报价单');
     $costs = $input['costs'] ?? null;
     if (!is_array($costs) || !$costs) jsonError('没有要保存的成本');
+
+    $st = $pdo->prepare("SELECT price_incl_tax, tax_rate, tax_included FROM customer_quotes WHERE id = ?");
+    $st->execute([$qid]);
+    [, $pf] = priceInclFromInput($input, $st->fetch() ?: []);
 
     $st = $pdo->prepare("SELECT id, sell_price, cost_price FROM customer_quote_items WHERE quote_id = ?");
     $st->execute([$qid]);
@@ -51,8 +56,8 @@ function handle_saveQuoteCosts(PDO $pdo, array $input, array $user): void
             $cost = (float) $raw;
             if ($cost < 0 || is_nan($cost) || is_infinite($cost)) jsonError('成本单价不能是负数');
         }
-        if (abs($cost - (float) $items[$iid]['cost_price']) < 1e-9) continue;   // 没变的行不动
-        $changes[$iid] = $cost;
+        if (abs($cost - priceShown((float) $items[$iid]['cost_price'], $pf)) < 1e-9) continue;   // 没变的行不动
+        $changes[$iid] = priceStored($cost, $pf);
     }
 
     quoteSaveCosts($pdo, $qid, $changes, $user);
@@ -93,13 +98,40 @@ function _costingXlsxMeta(XlsxBuilder $b, array $pairs, string $lastCol): void
     }
 }
 
-/** 客户看到的单价 / 金额：运费加进单价时是含运费单价和含运费小计，和报价单 PDF 同一个口径 */
+/**
+ * 客户看到的单价 / 金额：运费加进单价时是含运费单价和含运费小计，和报价单 PDF 同一个口径。
+ * 按含税价报的单返回含税数（20261230）。前端同一个函数是 utils/docCheck.ts 的 docLine()。
+ */
 function _quoteCustomerLine(array $q, array $it): array
 {
+    $f = priceFactor($q);
+    $cur = (string) ($q['currency'] ?? 'IDR');
     $inPrice = ($q['freight_mode'] ?? 'collect') === 'in_price';
-    $unit = $inPrice && $it['price_with_freight'] !== null ? (float) $it['price_with_freight'] : (float) $it['sell_price'];
-    $amount = $inPrice && $it['line_total'] !== null ? (float) $it['line_total'] : (float) $it['sell_price'] * (float) $it['qty'];
+    $unit = priceShown($inPrice && $it['price_with_freight'] !== null ? (float) $it['price_with_freight'] : (float) $it['sell_price'], $f);
+    $amount = $inPrice && $it['line_total'] !== null ? amountShown((float) $it['line_total'], $f, $cur)
+        : ($f > 1 ? round($unit * (float) $it['qty'], _priceIsCny($cur) ? 2 : 0) : $unit * (float) $it['qty']);
     return [$unit, $amount];
+}
+
+/**
+ * 客户看到的合计（和报价单 / 发票 PDF 同一个算法，前端是 utils/docCheck.ts 的 docTotals()）：
+ * incl 单价是不是含税价；freight 单独列的那行运费；net 不含税合计；tax 税额；grand 客户一共付多少。
+ */
+function _quoteCustomerTotals(array $q): array
+{
+    $cur = (string) (($q['currency'] ?? '') ?: 'IDR');
+    $total = (float) ($q['total'] ?? 0);
+    $rate = (float) ($q['tax_rate'] ?? 0);
+    $legacyIncl = (int) ($q['tax_included'] ?? 0) === 1;      // 存量的「价内含税」单：total 本身就是含税总额
+    $f = priceFactor($q);
+    $freight = ($q['freight_mode'] ?? 'collect') === 'separate' ? amountShown((float) ($q['freight_amount'] ?? 0), $f, $cur) : 0.0;
+    if ($rate <= 0) return ['incl' => false, 'freight' => $freight, 'net' => $total, 'tax' => 0.0, 'grand' => $total, 'rate' => 0.0];
+    if ($legacyIncl) return ['incl' => true, 'freight' => $freight, 'net' => $total / (1 + $rate), 'tax' => $total - $total / (1 + $rate), 'grand' => $total, 'rate' => $rate];
+    if ($f > 1) {
+        $grand = _orderGrossOf($total, $rate, 0, $cur);
+        return ['incl' => true, 'freight' => $freight, 'net' => $total, 'tax' => $grand - $total, 'grand' => $grand, 'rate' => $rate];
+    }
+    return ['incl' => false, 'freight' => $freight, 'net' => $total, 'tax' => $total * $rate, 'grand' => $total + $total * $rate, 'rate' => $rate];
 }
 
 /**
@@ -136,7 +168,10 @@ function handle_exportQuoteExcel(PDO $pdo, array $input): void
     _costingXlsxMeta($b, $meta, 'F');
     $b->emptyRow(6);
 
-    $b->row(['产品名称', '规格', '数量', '单位', "报价单价({$sym})", "报价金额({$sym})"], XlsxBuilder::S_HEADER, 28);
+    // 合计和单价口径：和报价单 PDF 同一个算法；按含税价报的单，单价和金额都是含税数（20261230）
+    $sum = _quoteCustomerTotals($q);
+    $inclTag = $sum['incl'] && priceInclOn($q) ? '（含税）' : '';
+    $b->row(['产品名称', '规格', '数量', '单位', "报价单价{$inclTag}({$sym})", "报价金额{$inclTag}({$sym})"], XlsxBuilder::S_HEADER, 28);
     foreach ($q['items'] as $it) {
         [$unit, $amount] = _quoteCustomerLine($q, $it);
         $name = (string) $it['product_name'];
@@ -154,13 +189,21 @@ function handle_exportQuoteExcel(PDO $pdo, array $input): void
         ], XlsxBuilder::S_DATA_CENTER, max(24, $lines * 16 + 6));
     }
 
-    // 合计：和报价单 PDF 同一个算法（税率 0 = 不涉税，只有一行合计）
-    $total = (float) $q['total'];
-    $rate = (float) ($q['tax_rate'] ?? 0);
-    $incl = (int) ($q['tax_included'] ?? 0) === 1;
-    $net = $rate <= 0 ? $total : ($incl ? $total / (1 + $rate) : $total);
-    $tax = $rate <= 0 ? 0.0 : ($incl ? $total - $net : $total * $rate);
-    $grand = $rate <= 0 || $incl ? $total : $total + $tax;
+    // 运费单独列一行（20261230）：和货品排在一起，数量写 1
+    if ($sum['freight'] > 0) {
+        $b->row([
+            ['val' => '运费', 'style' => XlsxBuilder::S_DATA_LEFT], ['val' => '', 'style' => XlsxBuilder::S_DATA_LEFT],
+            ['val' => 1, 'style' => XlsxBuilder::S_DATA_CENTER], ['val' => '项', 'style' => XlsxBuilder::S_DATA_CENTER],
+            ['val' => $sum['freight'], 'style' => $num], ['val' => $sum['freight'], 'style' => $num],
+        ], XlsxBuilder::S_DATA_CENTER, 24);
+    }
+
+    // 合计（税率 0 = 不涉税，只有一行合计）
+    $rate = $sum['rate'];
+    $incl = $sum['incl'];
+    $net = $sum['net'];
+    $grand = $sum['grand'];
+    $tax = $inclTag !== '' ? $grand - round($net, $cur === 'CNY' ? 2 : 0) : $sum['tax'];
     $pct = rtrim(rtrim(number_format($rate * 100, 2, '.', ''), '0'), '.');
     $sumRow = function (string $label, float $v) use ($b, $totalNum) {
         $b->row([
@@ -170,7 +213,12 @@ function handle_exportQuoteExcel(PDO $pdo, array $input): void
         ], XlsxBuilder::S_TOTAL, 26);
         _xlsxAddMerge($b, 'A' . _xlsxRowIdx($b) . ':E' . _xlsxRowIdx($b));
     };
-    if ($rate > 0) {
+    if ($inclTag !== '') {
+        // 上面每行都是含税数，先写合计（各行相加正好等于它），再写其中多少是税
+        $sumRow('合计（含税）', $grand);
+        $sumRow('其中 不含税货款', $net);
+        $sumRow("其中 税额 VAT {$pct}%", $tax);
+    } elseif ($rate > 0) {
         $sumRow('小计（不含税）', $net);
         $sumRow("税额 VAT {$pct}%", $tax);
         $sumRow($incl ? '合计（含税）' : '税后合计', $grand);
@@ -182,7 +230,7 @@ function handle_exportQuoteExcel(PDO $pdo, array $input): void
     $mode = (string) ($q['freight_mode'] ?? 'collect');
     $notes = ["货币：{$cur}"];
     if ($rate > 0) $notes[] = ($incl ? '以上单价含税' : '以上单价不含税') . "（VAT {$pct}%）";
-    $notes[] = $mode === 'in_price' ? '运费：已含在单价内' : ($mode === 'absorb' ? '运费：免运费' : '运费：到付');
+    $notes[] = ['in_price' => '运费：已含在单价内', 'separate' => '运费：已单独列出', 'absorb' => '运费：免运费'][$mode] ?? '运费：到付';
     foreach ($notes as $n) {
         $b->row([['val' => '* ' . $n, 'style' => XlsxBuilder::S_NOTE]]);
         _xlsxAddMerge($b, 'A' . _xlsxRowIdx($b) . ':F' . _xlsxRowIdx($b));
@@ -265,8 +313,9 @@ function handle_exportQuoteInternalExcel(PDO $pdo, array $input, array $user): v
         '金额都是不含税的；毛利只算货物，运费不算利润。',
     ];
     if ($inPrice) $notes[] = '这单运费 ' . $sym . ' ' . costingFmtMoney($c['freight_amount'], $cur) . ' 已分摊进客户看到的单价；上表的报价单价、报价金额是分摊前的货物价格。';
+    if ($c['freight_mode'] === 'separate' && $c['freight_amount'] > 0) $notes[] = '这单运费 ' . $sym . ' ' . costingFmtMoney($c['freight_amount'], $cur) . '（不含税）在单据上单独列了一行，没有计入上表。';
     if ($c['freight_mode'] === 'absorb' && $c['freight_amount'] > 0) $notes[] = '这单运费 ' . $sym . ' ' . costingFmtMoney($c['freight_amount'], $cur) . ' 由我方承担，没有计入上表。';
-    if ($c['tax_divisor'] > 1) $notes[] = '这张单的客户单价是含税价，上表已换算成不含税。';
+    if ($c['tax_divisor'] > 1 || $c['price_incl_tax']) $notes[] = '这张单的客户单价是含税价，上表已换算成不含税。';
     $notes[] = '本文件含成本和毛利，仅供内部使用，不要发给客户。';
     foreach ($notes as $n) {
         $b->row([['val' => '* ' . $n, 'style' => XlsxBuilder::S_NOTE]]);

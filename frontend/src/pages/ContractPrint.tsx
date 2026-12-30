@@ -3,7 +3,8 @@ import { useParams } from 'react-router-dom'
 import { Button, Segmented, Spin, message } from 'antd'
 import { DownloadOutlined, PrinterOutlined } from '@ant-design/icons'
 import { api } from '../api'
-import { docLine } from '../utils/docCheck'
+import { docLine, docTotals } from '../utils/docCheck'
+import { inclOn } from '../utils/priceBasis'
 import { exportPaperPdf } from '../utils/pdfExport'
 
 /**
@@ -60,11 +61,13 @@ export default function ContractPrintPage() {
 
   // 货品清单金额：和报价单 / 发票同一套算法（含运费单价、尾差）
   const items: any[] = quote.items || []
-  const net = Number(quote.total || 0)
   const taxRate = Number(quote.tax_rate || 0)
-  const taxIncluded = !!Number(quote.tax_included ?? 0)
-  const tax = taxRate > 0 && !taxIncluded ? Math.round(net * taxRate * 100) / 100 : 0
-  const grand = net + tax
+  const sums = docTotals(quote)
+  // 按含税价报的单（20261230）：单价、金额就是含税数，先印总金额，再说明其中多少是税
+  const priceIncl = inclOn(quote)
+  const { net, grand } = sums
+  const tax = sums.basis === 'excl' ? Math.round(sums.tax * 100) / 100 : 0
+  const inclTag = priceIncl ? (showCn ? '含税' : 'termasuk PPN') : ''
 
   const exportPdf = async () => {
     if (!paperRef.current) return
@@ -150,8 +153,8 @@ export default function ContractPrintPage() {
                   <th>{showCn ? '品名' : 'Nama Barang'}</th>
                   <th style={{ width: 150 }}>{showCn ? '规格' : 'Spesifikasi'}</th>
                   <th style={{ width: 90 }} className="c">{showCn ? '数量' : 'Jumlah'}</th>
-                  <th style={{ width: 110 }} className="r">{showCn ? '单价' : 'Harga'}({sym})</th>
-                  <th style={{ width: 120 }} className="r">{showCn ? '金额' : 'Total'}({sym})</th>
+                  <th style={{ width: 110 }} className="r">{showCn ? '单价' : 'Harga'}({sym}){inclTag && <><br />{inclTag}</>}</th>
+                  <th style={{ width: 120 }} className="r">{showCn ? '金额' : 'Total'}({sym}){inclTag && <><br />{inclTag}</>}</th>
                 </tr>
               </thead>
               <tbody>
@@ -171,6 +174,16 @@ export default function ContractPrintPage() {
                     </tr>
                   )
                 })}
+                {sums.freight > 0 && (
+                  <tr>
+                    <td className="c">{items.length + 1}</td>
+                    <td>{showCn ? '运费' : 'Ongkos kirim'}</td>
+                    <td>-</td>
+                    <td className="c">-</td>
+                    <td className="r">-</td>
+                    <td className="r">{fmt(sums.freight)}</td>
+                  </tr>
+                )}
                 {tax > 0 && (
                   <>
                     <tr className="sum" data-pdf-group="totals">
@@ -187,6 +200,13 @@ export default function ContractPrintPage() {
                   <td colSpan={5} className="r">{showCn ? '合同总金额' : 'Total Nilai Kontrak'}</td>
                   <td className="r">{sym} {fmt(grand)}</td>
                 </tr>
+                {priceIncl && (
+                  <tr className="sum" data-pdf-group="totals">
+                    <td colSpan={6} className="r">
+                      {showCn ? `其中不含 PPN ${fmt(net)}，PPN ${(taxRate * 100).toFixed(0)}% ${fmt(sums.tax)}` : `Terdiri dari nilai sebelum PPN ${fmt(net)} dan PPN ${(taxRate * 100).toFixed(0)}% ${fmt(sums.tax)}`}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

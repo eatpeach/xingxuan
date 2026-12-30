@@ -9,6 +9,9 @@
  *   4. 发票开票金额 < 报价总额，但没有确认过「部分开票」
  *   5. 发票开出之后报价明细又改过（发票没跟着作废重开）
  *   6. 明细里含运费单价 / 小计和重新分摊的结果不一致
+ *      （算法 4 起不再把分摊重跑一遍，改成直接核对「对不对」：总价 = 货品 + 运费、各行小计相加 = 总价、
+ *       每行 单价 × 数量 = 小计、含运费单价不低于原单价。这样以后再改凑整的办法，老单子也不会被误报）
+ * 按含税价报的单（price_incl_tax = 1）全部拿含税数核对，见 price_basis.php。
  *
  * 用在三个地方：开票前拦截（单张）、工作台红色提醒（全量）、每天定时对账脚本（全量 + 企业微信通知）。
  * 历史补录的单（status=confirmed，金额是从老订单直接录进来的）不查第 1、6 条。
@@ -34,7 +37,7 @@ function moneyAudit(PDO $pdo, ?int $quoteId = null): array
     $ids = array_map(fn ($q) => (int) $q['id'], $quotes);
     $ph = implode(',', $ids);
     $itemsBy = [];
-    foreach ($pdo->query("SELECT quote_id, qty, sell_price, price_with_freight, line_total FROM customer_quote_items WHERE quote_id IN ({$ph}) ORDER BY id")->fetchAll() as $it) {
+    foreach ($pdo->query("SELECT quote_id, qty, sell_price, price_with_freight, line_total, freight_tail FROM customer_quote_items WHERE quote_id IN ({$ph}) ORDER BY id")->fetchAll() as $it) {
         $itemsBy[(int) $it['quote_id']][] = $it;
     }
     $ordersBy = [];
@@ -63,18 +66,25 @@ function moneyAudit(PDO $pdo, ?int $quoteId = null): array
         // 1 / 6：报价总额与明细
         $items = $itemsBy[$qid] ?? [];
         if (!$historical && $items) {
+            $algo = freightAlgo($q['freight_algo'] ?? FREIGHT_ALGO_TAIL);   // 按这张单子自己的分摊算法核对，老单子不能拿新算法重算
             $mode = freightMode($q['freight_mode'] ?? 'collect');
-            $res = freightAllocate(
-                array_map(fn ($it) => ['qty' => (float) $it['qty'], 'price' => (float) $it['sell_price']], $items),
-                $mode === 'in_price' ? (float) ($q['freight_amount'] ?? 0) : 0.0,
-                $cur,
-                freightAlgo($q['freight_algo'] ?? FREIGHT_ALGO_TAIL)   // 按这张单子自己的分摊算法核对，老单子不能拿新算法重算
-            );
-            if (abs($res['total'] - $total) > $tol) {
-                $add('quote_total', sprintf('报价总额 %s 和明细算出来的 %s 对不上（差 %s）',
-                    $fmt($total, $cur), $fmt($res['total'], $cur), $fmt($res['total'] - $total, $cur)));
+            // 算法 4 的「加进单价」不用把凑整再跑一遍：总价就是 货品 + 运费，逐行另外核对（_auditInPriceLines）
+            $exactIn = $mode === 'in_price' && $algo >= FREIGHT_ALGO_EXACT;
+            $calc = quoteMoneyCalc($exactIn ? ['freight_mode' => 'separate'] + $q : $q, $items, $algo);
+            if ($exactIn && $calc['shown']['goods_total'] <= 0) $calc['total_shown'] = $calc['total'] = 0.0;   // 没有货值，运费没处摊
+            $res = $calc['shown'];
+            $f = $calc['factor'];
+            // 含税单：总额必须和「含税单价 × 数量 + 含税运费」一盾不差（客户就是这么算的）；不含税单照旧
+            $grossOff = $f > 1 ? round(_auditGross($total, $q, $cur) - $calc['total_shown'], 2) : 0.0;
+            if ($f > 1 ? abs($grossOff) > 0.001 : abs($calc['total'] - $total) > $tol) {
+                $add('quote_total', $f > 1
+                    ? sprintf('含税总额 %s 和明细算出来的 %s 对不上（差 %s）', $fmt(_auditGross($total, $q, $cur), $cur), $fmt($calc['total_shown'], $cur), $fmt(-$grossOff, $cur))
+                    : sprintf('报价总额 %s 和明细算出来的 %s 对不上（差 %s）', $fmt($total, $cur), $fmt($calc['total'], $cur), $fmt($calc['total'] - $total, $cur)));
             }
-            if ($mode === 'in_price') {
+            if ($exactIn) {
+                $bad = _auditInPriceLines($items, $calc, $cur, $tol);
+                if ($bad !== null) $add('line_total', $bad);
+            } elseif ($mode === 'in_price') {
                 foreach ($items as $i => $it) {
                     if ($it['line_total'] === null) continue;
                     if (abs((float) $it['line_total'] - $res['lines'][$i]['subtotal']) > $tol) {
@@ -110,6 +120,35 @@ function moneyAudit(PDO $pdo, ?int $quoteId = null): array
         }
     }
     return $issues;
+}
+
+/** 不含税总额 → 客户一共要付的（和 order.php 的 _orderGrossOf 同一个算法，这里单独写一份是因为定时脚本只加载 includes） */
+function _auditGross(float $net, array $q, string $cur): float
+{
+    return round($net * (1 + (float) ($q['tax_rate'] ?? 0)), $cur === 'CNY' ? 2 : 0);
+}
+
+/** 算法 4 的「加进单价」：不重跑分摊，直接核对存下来的数对不对。没问题返回 null，有问题返回一句说明 */
+function _auditInPriceLines(array $items, array $calc, string $cur, float $tol): ?string
+{
+    $fmt = fn ($n) => ($cur === 'CNY' ? '¥' : 'Rp ') . number_format((float) $n, $cur === 'CNY' ? 2 : 0);
+    $f = $calc['factor'];
+    $sum = 0.0;
+    foreach ($items as $i => $it) {
+        if ($it['line_total'] === null || $it['price_with_freight'] === null) return sprintf('第 %d 行没有含运费单价 / 小计', $i + 1);
+        $unit = priceShown((float) $it['price_with_freight'], $f);
+        $sub = amountShown((float) $it['line_total'], $f, $cur);
+        $tail = abs(amountShown((float) ($it['freight_tail'] ?? 0), $f, $cur));
+        $sum += $sub;
+        if (abs($unit * (float) $it['qty'] - $sub) > $tol + $tail) {
+            return sprintf('第 %d 行 含运费单价 %s × 数量 ≠ 小计 %s', $i + 1, $fmt($unit), $fmt($sub));
+        }
+        if ($unit < priceShown((float) $it['sell_price'], $f) - $tol) {
+            return sprintf('第 %d 行 含运费单价 %s 比原单价 %s 还低', $i + 1, $fmt($unit), $fmt(priceShown((float) $it['sell_price'], $f)));
+        }
+    }
+    if (abs($sum - $calc['total_shown']) > $tol) return sprintf('各行含运费小计相加是 %s，和总价 %s 对不上', $fmt($sum), $fmt($calc['total_shown']));
+    return null;
 }
 
 /** 开票前拦截：这张报价单金额本身就对不上，就不许开票 */

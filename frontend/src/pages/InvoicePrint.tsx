@@ -5,7 +5,8 @@ import { Alert, AutoComplete, Button, Form, Input, Modal, Spin, message, Segment
 import { DownloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import ItemTranslateModal from './inquiry/ItemTranslate'
-import { checkInvoiceDoc } from '../utils/docCheck'
+import { checkInvoiceDoc, docLine, docTotals } from '../utils/docCheck'
+import { inclOn } from '../utils/priceBasis'
 import { exportPaperPdf } from '../utils/pdfExport'
 import { docTermPlaceDefault, PLACE_DELIVER, PLACE_PICKUP } from '../utils/docTerms'
 import { getPrintLang, PRINT_LANGS, pt, setPrintLang, itemName, itemSpec, itemBrand, itemModel, unitText, untranslatedCount, type PrintLang } from './printI18n'
@@ -171,19 +172,21 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
     currency === 'IDR'
       ? Math.round(n).toLocaleString('id-ID')
       : n.toLocaleString(undefined, { minimumFractionDigits: 2 })
+  // 含税单的单价带零头（1,234.5）就照实印出来，不然客户拿印出来的单价去乘会对不上；其余照旧取整
+  const fmtUnit = (n: number) =>
+    inclOn(data) && currency === 'IDR' && Math.abs(n - Math.round(n)) > 0.004 ? n.toLocaleString('id-ID', { maximumFractionDigits: 2 }) : fmt(n)
 
   // 税率 0 = 不涉税；否则一律在开票金额基础上加税（与报价单同一套算法）。
   // 原先这里写死 taxAmount = total - netAmount，价外加税时恒等于 0，
   // 发票就永远不加 VAT——报价单加了、发票没加，两张单据对不上。
-  const taxIncluded = !!Number(data.tax_included ?? 1)
   const taxRate = Number(data.tax_rate ?? 0.11)
+  // 按含税价报的单（20261230）：单价、金额两列就是含税数，各行加起来正好是合计。合计由 docTotals 定，和报价单同一套
+  const priceIncl = inclOn(data)
+  const inclTag = priceIncl ? <><br /><span style={{ fontWeight: 400, fontSize: 11 }}>{L('inclTag')}</span></> : null
   // 运费（20261112）：加进单价时客户只看含运费单价；到付 / 免运费写进条款
   const freightMode = data.freight_mode || 'collect'
   const inPrice = freightMode === 'in_price'
-  const unitPrice = (it: any) => Number(inPrice && it.price_with_freight != null ? it.price_with_freight : it.sell_price)
-  const lineAmount = (it: any) =>
-    inPrice && it.line_total != null ? Number(it.line_total) : Number(it.sell_price) * Number(it.qty)
-  const freightKey = inPrice ? 'freightIncluded' : freightMode === 'absorb' ? 'freightFree' : 'freightCollect'
+  const freightKey = inPrice ? 'freightIncluded' : freightMode === 'separate' ? 'freightSeparate' : freightMode === 'absorb' ? 'freightFree' : 'freightCollect'
   const isFactory = data.payment_channel === 'factory'
   // 出门前自检：金额对不上就不许导出 / 打印（20261113）
   const docProblems = checkInvoiceDoc(data)
@@ -191,13 +194,9 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
   const langBlocked = lang !== 'cn' && (autoTranslating || untranslatedCount(data.items || [], lang) > 0)
   const exportBlocked = docProblems.length > 0 || langBlocked
   const hasTax = taxRate > 0
-  const netAmount = !hasTax ? total : taxIncluded ? total / (1 + taxRate) : total
-  const taxAmount = !hasTax ? 0 : taxIncluded ? total - netAmount : total * taxRate
-  const grandTotal = !hasTax || taxIncluded ? total : total + taxAmount
+  const { net: netAmount, tax: taxAmount, grand: grandTotal } = docTotals(data, total)
   // 整单（部分开票时也要印整单总金额）
-  const fullTotal = Number(data.total || 0)
-  const fullNet = !hasTax ? fullTotal : taxIncluded ? fullTotal / (1 + taxRate) : fullTotal
-  const fullGross = !hasTax || taxIncluded ? fullTotal : fullTotal + fullTotal * taxRate
+  const { net: fullNet, grand: fullGross, freight: freightLine } = docTotals(data)
   // PPh 23：客户从货款里代扣，按 DPP（不含 PPN）计。用开票时存下的金额，不在这里重算 ——
   // 以后税率设置变了，旧发票上的扣款不能跟着变
   const pphRate = Number(data.invoice_pph_rate || 0)
@@ -422,8 +421,8 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
             <tr>
               <th>{L('itemName')}</th>
               <th className="center" style={{ width: 76 }}>{L('colQty')}</th>
-              <th className="num" style={{ width: 150 }}>{L('colUnitPrice')}</th>
-              <th className="num" style={{ width: 150 }}>{L('colAmount')}</th>
+              <th className="num" style={{ width: 150 }}>{L('colUnitPrice')}{inclTag}</th>
+              <th className="num" style={{ width: 150 }}>{L('colAmount')}{inclTag}</th>
             </tr>
           </thead>
           <tbody>
@@ -441,11 +440,20 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
                   <td className="center">
                     {Number(it.qty).toLocaleString()} {unitText(it.unit, lang)}
                   </td>
-                  <td className="num">{sym}{fmt(unitPrice(it))}</td>
-                  <td className="num">{sym}{fmt(lineAmount(it))}</td>
+                  <td className="num">{sym}{fmtUnit(docLine(data, it).unit)}</td>
+                  <td className="num">{sym}{fmt(docLine(data, it).amount)}</td>
                 </tr>
               )
             })}
+            {/* 运费单独列一行（20261230）：货品单价原样不动 */}
+            {freightLine > 0 && (
+              <tr>
+                <td>{L('freightRow')}</td>
+                <td className="center">-</td>
+                <td className="num">-</td>
+                <td className="num">{sym}{fmt(freightLine)}</td>
+              </tr>
+            )}
           </tbody>
         </table>
 
@@ -457,7 +465,7 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
               <>
                 {/* 定金 / 分期（20261125）：先整单（小计、VAT、订单总金额），再这次要付多少、还剩多少。
                     原来只印这次的金额再加税，客户看不到整单总额，比例也是按不含税货款算的 */}
-                {hasTax && (
+                {hasTax && !priceIncl && (
                   <>
                     <div className="i-total-row">
                       <span>{L('subtotal')}</span>
@@ -479,7 +487,7 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
                 </div>
                 {hasTax && (
                   <div className="i-total-row" style={{ fontSize: 11, color: '#8c8c8c' }}>
-                    <span>{L('ofWhich')} {sym}{fmt(netAmount)} + VAT {sym}{fmt(taxAmount)}</span>
+                    <span>{L(priceIncl ? 'inclNet' : 'ofWhich')} {sym}{fmt(netAmount)} + VAT {sym}{fmt(taxAmount)}</span>
                     <span />
                   </div>
                 )}
@@ -490,8 +498,8 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
               </>
             ) : (
               <>
-            {/* 不涉税（税率 0）时，小计和 VAT 两行都不印 */}
-            {hasTax && (
+            {/* 不涉税（税率 0）时，小计和 VAT 两行都不印；含税单先印合计，下面再说明其中多少是税 */}
+            {hasTax && !priceIncl && (
               <>
                 <div className="i-total-row">
                   <span>{L('subtotal')}</span>
@@ -508,6 +516,12 @@ export default function InvoicePrintPage({ service = false }: { service?: boolea
               {/* 价外加税时合计 = 开票金额 + 税，不能再用 total */}
               <span className="v">{sym}{fmt(grandTotal)}</span>
             </div>
+            {priceIncl && (
+              <div className="i-total-row" style={{ fontSize: 11, color: '#8c8c8c' }}>
+                <span>{L('inclNet')} {sym}{fmt(netAmount)} + VAT {(taxRate * 100).toFixed((taxRate * 100) % 1 === 0 ? 0 : 2)}% {sym}{fmt(taxAmount)}</span>
+                <span />
+              </div>
+            )}
               </>
             )}
             {/* PPh 是从合计里往下扣的，所以印在 GRAND TOTAL 之后，再给出客户实际要付的数 */}

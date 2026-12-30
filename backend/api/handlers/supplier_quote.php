@@ -96,7 +96,7 @@ function handle_voidSupplierQuote(PDO $pdo, array $input, array $user): void
 /**
  * 后台代录入供应商报价（销售拿到供应商微信/邮件/Excel 报价后手工录入）
  *
- * 输入：inquiry_id, supplier_id, items[], remark?, valid_until?
+ * 输入：inquiry_id, supplier_id, items[], remark?, valid_until?，price_incl_tax（1 = 单价填的是含税价，入库换成不含税）
  * 行为：
  *   - 如果该 (inquiry_id, supplier_id) 没有 dispatch，自动创建一条 dispatch（status=responded）
  *   - 如果有 dispatch 且已有未采纳的 quote，删旧建新（保号）
@@ -108,9 +108,11 @@ function handle_internalSubmitQuote(PDO $pdo, array $input, array $user): void
     $supplierId = (int) ($input['supplier_id'] ?? 0);
     if (!$inquiryId || !$supplierId) jsonError('请指定询价单和供应商');
 
-    $st = $pdo->prepare("SELECT id FROM inquiries WHERE id = ?");
+    $st = $pdo->prepare("SELECT id, price_incl_tax, tax_rate, tax_included FROM inquiries WHERE id = ?");
     $st->execute([$inquiryId]);
-    if (!$st->fetchColumn()) jsonError('询价单不存在', 404);
+    $inqRow = $st->fetch();
+    if (!$inqRow) jsonError('询价单不存在', 404);
+    [, $pf] = priceInclFromInput($input, $inqRow);
 
     $st = $pdo->prepare("SELECT id FROM suppliers WHERE id = ?");
     $st->execute([$supplierId]);
@@ -183,7 +185,7 @@ function handle_internalSubmitQuote(PDO $pdo, array $input, array $user): void
     foreach ($items as $it) {
         $iiid = (int) ($it['inquiry_item_id'] ?? 0);
         if (!in_array($iiid, $allowed, true)) continue;
-        $price = (float) ($it['supplier_price'] ?? 0);
+        $price = priceStored((float) ($it['supplier_price'] ?? 0), $pf);
         $qty = (float) ($it['qty'] ?? 1);
         $total += $price * $qty;
         $insLine->execute([
@@ -228,7 +230,8 @@ function handle_internalSubmitQuote(PDO $pdo, array $input, array $user): void
  * 这家还没有报价就新建一张（派单范围只含这几行）。
  * 如果商机已经有对客报价单：把这几行的供货来源和成本价直接记到报价单上（售价、金额不动）。
  *
- * 输入：inquiry_id, supplier_id, items[{inquiry_item_id, supplier_price, lead_time?, brand?, model?}]
+ * 输入：inquiry_id, supplier_id, items[{inquiry_item_id, supplier_price, lead_time?, brand?, model?}]，
+ *       price_incl_tax（1 = supplier_price 填的是含税价；按含税价报的商机必须带，入库换成不含税）
  */
 function handle_assignSupplierToItems(PDO $pdo, array $input, array $user): void
 {
@@ -239,6 +242,7 @@ function handle_assignSupplierToItems(PDO $pdo, array $input, array $user): void
     $st->execute([$inquiryId]);
     $inq = $st->fetch();
     if (!$inq) jsonError('商机不存在', 404);
+    [, $pf] = priceInclFromInput($input, $inq);
     $st = $pdo->prepare("SELECT id, name FROM suppliers WHERE id = ?");
     $st->execute([$supplierId]);
     $sup = $st->fetch();
@@ -256,7 +260,7 @@ function handle_assignSupplierToItems(PDO $pdo, array $input, array $user): void
         $price = (float) ($it['supplier_price'] ?? 0);
         if ($price <= 0) jsonError("「{$inqItems[$iiid]['product_name']}」还没填成本价");
         $rows[$iiid] = [
-            'price' => $price,
+            'price' => priceStored($price, $pf),
             'lead_time' => trim((string) ($it['lead_time'] ?? '')),
             'brand' => trim((string) ($it['brand'] ?? '')),
             'model' => trim((string) ($it['model'] ?? '')),

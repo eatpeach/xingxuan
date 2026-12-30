@@ -7,29 +7,36 @@
  * 取整后的尾差：
  *   算法 1（老单子）：加到行金额最大那一行的小计上，那一行 单价 × 数量 ≠ 小计
  *   算法 2（20261216）：微调个别行的单价凑平，每行 单价 × 数量 = 小计；实在凑不平才留尾差
- *   算法 3（20261221 起，现行）：含运费单价凑整百（不超过单价的 1%），不少收运费，多收得越少越好；
- *     每行 单价 × 数量 = 小计，总价 = 各行小计相加，比「货品 + 运费」多一点（rounding）。规则详见后端文件头。
- * 算法 1 / 2 总价 = 货品总额 + 运费。单子用哪一版存在 customer_quotes.freight_algo，核对已有单子必须按它自己的版本算。
+ *   算法 3（20261221 ~ 20261230）：含运费单价凑整百（不超过单价的 1%），不少收运费，多收得越少越好；
+ *     每行 单价 × 数量 = 小计，总价 = 各行小计相加，比「货品 + 运费」多一点（rounding）。
+ *   算法 4（20261230 起，现行）：总价永远 = 货品 + 运费，一盾不差；单价在这个前提下尽量凑成整百 / 整十。规则详见后端文件头。
+ * 除了算法 3，总价都 = 货品总额 + 运费。单子用哪一版存在 customer_quotes.freight_algo，核对已有单子必须按它自己的版本算。
  * 后端是权威结果，这里只为编辑页实时预览 + 出门前检查。
  */
 
-export type FreightMode = 'collect' | 'in_price' | 'absorb'
+export type FreightMode = 'collect' | 'in_price' | 'separate' | 'absorb'
 
 export const FREIGHT_MODE_OPTIONS: { value: FreightMode; label: string }[] = [
   { value: 'collect', label: '到付' },
   { value: 'in_price', label: '加进单价' },
+  { value: 'separate', label: '单独列一行' },
   { value: 'absorb', label: '我方承担' },
 ]
 
+/** 这种方式的运费客户要付给我们（算进总价）；到付、我方承担不算 */
+export const freightCharged = (mode?: string) => mode === 'in_price' || mode === 'separate'
+
 export const FREIGHT_MODE_HINT: Record<FreightMode, string> = {
   collect: '客户收货时自付，不计入订单金额，报价单 / 发票上注明「运费：到付」',
-  in_price: '总运费按金额占比分摊进各行单价，单价凑到整百（不少收运费），客户看到的是含运费单价',
+  in_price: '总运费按金额占比摊进各行单价，总价 = 货品 + 运费，一盾不差；单价会尽量凑整。客户看到的是含运费单价',
+  separate: '单价就是报的那个价，不动；报价单 / 发票在货品下面多印一行「运费」，总价 = 货品 + 运费',
   absorb: '不加到客户单价，运费记入这单的成本（影响毛利），单据上写「运费：免运费」',
 }
 
 /** 报价单 / 发票上那一行运费说明；加进单价时运费已在单价里，不单列 */
 export function freightNote(mode?: string): string {
   if (mode === 'in_price') return '单价已含运费'
+  if (mode === 'separate') return '运费已单独列出'
   if (mode === 'absorb') return '运费：免运费'
   return '运费：到付'
 }
@@ -62,14 +69,15 @@ export interface FreightResult {
 export const FREIGHT_ALGO_TAIL = 1
 export const FREIGHT_ALGO_NUDGE = 2
 export const FREIGHT_ALGO_ROUND = 3
-export const FREIGHT_ALGO_CURRENT = FREIGHT_ALGO_ROUND
+export const FREIGHT_ALGO_EXACT = 4
+export const FREIGHT_ALGO_CURRENT = FREIGHT_ALGO_EXACT
 /** 凑平时搜索的工作量上限，必须和后端 FREIGHT_NUDGE_BUDGET 是同一个数 */
 const FREIGHT_NUDGE_BUDGET = 600000
 
 /** 报价单上存的算法版本；没存（老数据）按 1 */
 export function freightAlgo(v: unknown): number {
   const n = Number(v)
-  return n === FREIGHT_ALGO_NUDGE || n === FREIGHT_ALGO_ROUND ? n : FREIGHT_ALGO_TAIL
+  return n === FREIGHT_ALGO_NUDGE || n === FREIGHT_ALGO_ROUND || n === FREIGHT_ALGO_EXACT ? n : FREIGHT_ALGO_TAIL
 }
 
 /**
@@ -248,9 +256,14 @@ export function freightAllocate(
   freight: number,
   currency = 'IDR',
   algo: number = FREIGHT_ALGO_CURRENT,
+  /** 每行金额先取整到盾 / 分再相加（按含税价报的单用：客户一行行加，和合计必须一样） */
+  roundLines = false,
 ): FreightResult {
   const unit = roundUnit(currency)
-  const goods = lines.map((l) => (Number(l.qty) || 0) * (Number(l.price) || 0))
+  const goods = lines.map((l) => {
+    const g = (Number(l.qty) || 0) * (Number(l.price) || 0)
+    return roundLines ? roundTo(g, unit) : g
+  })
   const G = r2(goods.reduce((s, g) => s + g, 0))
   const F = Math.max(0, r2(Number(freight) || 0))
 
@@ -272,7 +285,8 @@ export function freightAllocate(
       rounding: 0,
     }
   }
-  if (algo >= FREIGHT_ALGO_ROUND) return allocateRound(lines, goods, G, F, unit)
+  if (algo === FREIGHT_ALGO_ROUND) return allocateRound(lines, goods, G, F, unit)
+  if (algo >= FREIGHT_ALGO_EXACT) return allocateExact(lines, goods, G, F, unit)
 
   let sum = 0
   let maxIdx: number | null = null
@@ -420,5 +434,200 @@ function allocateRound(lines: FreightLineIn[], goods: number[], G: number, F: nu
     tail_index: null,
     unallocated: false,
     rounding: r2(total - target),
+  }
+}
+
+/* ================= 算法 4：总价一盾不差，单价尽量凑整（20261230） =================
+ * 和后端 _freightAllocateExact 一步一步对应，走法顺序是结果的一部分，改一边必须改另一边。 */
+
+/** 单价凑整的档位（最小单位的个数：IDR 1 盾，CNY 1 分） */
+const NICE_STEPS = [100, 50, 10, 5, 1]
+/** 依次试哪几种凑法：[最大档位, 是不是留一行（数量最少的）吃零头] */
+const NICE_TRIES: [number, boolean][] = [[100, false], [50, false], [10, false], [100, true], [5, false], [1, false]]
+/** 挑了几行来凑平 => 每行最多离开起点几档（下标 = 行数） */
+const PICK_RANGE = [0, 1000000, 1000, 100, 17, 7, 4]
+
+const half = (x: number) => Math.floor(x + 0.5)
+
+function niceStep(ideal: number, cap: number): number {
+  for (const s of NICE_STEPS) if (s <= cap && s * 100 <= ideal + 1e-9) return s
+  return 1
+}
+
+interface PickLine { w: number; k: number; s: number; ideal: number; lo: number; hi: number }
+
+/** 从挑出来的几行里找一种调法，让差额 R 正好变 0，并且离「按占比算的单价」最近；没有就 null */
+function pickPlan(sel: PickLine[], R: number): number[] | null {
+  const n = sel.length
+  if (n === 0) return R === 0 ? [] : null
+  const reach: number[] = new Array(n + 1).fill(0)
+  for (let j = n - 1; j >= 0; j--) reach[j] = reach[j + 1] + sel[j].w * Math.max(-sel[j].lo, sel[j].hi)
+  let best: number[] | null = null
+  let bestCost = Infinity
+  const cur: number[] = new Array(n).fill(0)
+  const walk = (j: number, r: number, c: number) => {
+    const l = sel[j]
+    if (j === n - 1) {
+      if (r % l.w !== 0) return
+      const d = r / l.w
+      if (d < l.lo || d > l.hi) return
+      const dev = ((l.k + d) * l.s - l.ideal) / l.ideal
+      const c2 = c + dev * dev
+      if (c2 < bestCost) {
+        bestCost = c2
+        cur[j] = d
+        best = cur.slice()
+      }
+      return
+    }
+    for (let d = l.lo; d <= l.hi; d++) {
+      const nr = r - l.w * d
+      if (Math.abs(nr) > reach[j + 1]) continue
+      const dev = ((l.k + d) * l.s - l.ideal) / l.ideal
+      const c2 = c + dev * dev
+      if (c2 >= bestCost) continue
+      cur[j] = d
+      walk(j + 1, nr, c2)
+    }
+  }
+  walk(0, R, 0)
+  return best
+}
+
+/** 按给定的档位凑一次：返回每行第几档 + 还差多少；exact = true 时差一点都不行，凑不上返回 null。idx = 参与分摊的行号 */
+function niceTry(idx: number[], qty: number[], ideal: number[], floor: number[], step: number[], target: number, exact: boolean): number[] | null {
+  const w: number[] = []
+  for (const i of idx) {
+    const x = qty[i] * step[i]
+    w[i] = Math.abs(x - half(x)) < 1e-6 ? half(x) : 0 // 0 = 数量带小数、这个档位下调不动
+  }
+  // 起点：先算调不动的行，再从大到小逐行取最近的一档，把前面取整差出来的钱带给下一行
+  const order = idx.slice().sort((a, b) => (w[a] > 0 ? 1 : 0) - (w[b] > 0 ? 1 : 0) || w[b] - w[a] || a - b)
+  const k: number[] = []
+  const kmin: number[] = []
+  const kmax: number[] = []
+  let sum = 0
+  let carry = 0
+  for (const i of order) {
+    const s = step[i]
+    const tol = Math.max(s, ideal[i] * 0.01)
+    kmin[i] = Math.ceil(Math.max(ideal[i] - tol, floor[i]) / s - 1e-9)
+    kmax[i] = Math.max(kmin[i], Math.floor((ideal[i] + tol) / s + 1e-9))
+    k[i] = Math.min(Math.max(half((ideal[i] + carry / qty[i]) / s), kmin[i]), kmax[i])
+    const sub = w[i] > 0 ? w[i] * k[i] : half(k[i] * s * qty[i])
+    sum += sub
+    carry += ideal[i] * qty[i] - sub
+  }
+  let R = target - sum
+  if (R === 0) return k
+
+  const adj = order.filter((i) => w[i] > 0)
+  let g = 0
+  for (const i of adj) g = gcd(g, w[i])
+  if (g === 0) return exact ? null : k
+  if (R % g !== 0) {
+    if (exact) return null
+    R = half(R / g) * g // 除不尽：凑到最近的倍数，剩下的留作尾差
+    if (R === 0) return k
+  }
+
+  // 挑几行出来凑：从「调一档变化最小」的开始，先挑能让最大公约数变小的，再补满
+  const asc = adj.slice().reverse()
+  const max = PICK_RANGE.length - 1
+  const pick = new Set<number>()
+  let gg = 0
+  for (const i of asc) {
+    const ng = gcd(gg, w[i])
+    if (gg !== 0 && ng === gg) continue
+    pick.add(i)
+    gg = ng
+    if (gg === g || pick.size === max) break
+  }
+  for (const i of asc) {
+    if (pick.size >= max) break
+    pick.add(i)
+  }
+  const range = PICK_RANGE[pick.size]
+  const chosen = adj.filter((i) => pick.has(i))
+  const sel: PickLine[] = chosen.map((i, j) => {
+    const last = j === chosen.length - 1
+    return {
+      w: w[i] / g, k: k[i], s: step[i], ideal: ideal[i],
+      lo: last ? kmin[i] - k[i] : Math.max(kmin[i] - k[i], -range),
+      hi: last ? kmax[i] - k[i] : Math.min(kmax[i] - k[i], range),
+    }
+  })
+  const delta = pickPlan(sel, R / g)
+  if (delta === null) return exact ? null : k
+  chosen.forEach((i, j) => (k[i] += delta[j]))
+  return k
+}
+
+/** 算法 4 的主体。调用方已保证 F > 0 且 G > 0 */
+function allocateExact(lines: FreightLineIn[], goods: number[], G: number, F: number, unit: number): FreightResult {
+  const target = r2(G + F)
+  const T = half(target / unit)
+  const idx: number[] = []
+  const qty: number[] = []
+  const ideal: number[] = []
+  const floor: number[] = []
+  lines.forEach((l, i) => {
+    const q = Number(l.qty) || 0
+    const p = Number(l.price) || 0
+    if (q <= 0 || p <= 0) return // 没数量 / 没单价的行分不到运费，原样
+    idx.push(i)
+    qty[i] = q
+    ideal[i] = (p + (F * (goods[i] / G)) / q) / unit
+    floor[i] = p / unit // 含运费单价不能低于原单价
+  })
+
+  let found: number[] | null = null
+  let step: number[] = []
+  const seen = new Set<string>()
+  for (let t = 0; t < NICE_TRIES.length; t++) {
+    const [cap, loose] = NICE_TRIES[t]
+    step = []
+    for (const i of idx) step[i] = niceStep(ideal[i], cap)
+    if (loose) {
+      // 数量最少的那行用最小单位，零头都放它身上
+      let m = idx[0]
+      for (const i of idx) if (qty[i] < qty[m]) m = i
+      step[m] = 1
+    }
+    const key = idx.map((i) => step[i]).join(',')
+    const lastTry = t === NICE_TRIES.length - 1
+    if (seen.has(key) && !lastTry) continue
+    seen.add(key)
+    found = niceTry(idx, qty, ideal, floor, step, T, !lastTry)
+    if (found) break
+  }
+
+  let sum = 0
+  let maxIdx: number | null = null
+  const out: FreightLineOut[] = lines.map((l, i) => {
+    let u = Number(l.price) || 0
+    let sub = roundTo(goods[i], unit)
+    if (qty[i] !== undefined && found) {
+      u = r2(found[i] * step[i] * unit)
+      sub = roundTo(u * qty[i], unit)
+    }
+    sum += sub
+    if (maxIdx === null || goods[i] > goods[maxIdx]) maxIdx = i
+    return { goods: goods[i], share: goods[i] / G, alloc: 0, price_with_freight: u, subtotal: sub, tail: 0 }
+  })
+  const diff = r2(target - sum)
+  if (maxIdx !== null && Math.abs(diff) > 0.0001) {
+    out[maxIdx].subtotal = r2(out[maxIdx].subtotal + diff)
+    out[maxIdx].tail = diff
+  }
+  out.forEach((o, i) => (o.alloc = r2(o.subtotal - goods[i])))
+  return {
+    lines: out,
+    goods_total: G,
+    freight: F,
+    total: target,
+    tail_index: Math.abs(diff) > 0.0001 ? maxIdx : null,
+    unallocated: false,
+    rounding: 0,
   }
 }

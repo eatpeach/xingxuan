@@ -1042,6 +1042,8 @@ class Database
             'freight_amount' => 'REAL DEFAULT 0',
             'payment_channel' => "TEXT DEFAULT ''",
             'payment_account_id' => 'INTEGER',
+            // 1 = 按含税价报的单（20261230）：填的、印的都是含税数，入库仍是不含税。见 includes/price_basis.php
+            'price_incl_tax' => 'INTEGER NOT NULL DEFAULT 0',
         ] as $col => $ddl) {
             if (!in_array($col, $iqcols, true)) $pdo->exec("ALTER TABLE inquiries ADD COLUMN {$col} {$ddl}");
         }
@@ -1052,6 +1054,8 @@ class Database
             'payment_account_id' => 'INTEGER',
             // 运费分摊算法版本（20261216）：存量单子都是 1（尾差进小计），重算时由 quoteApplyFreight 升到现行版。见 includes/freight.php
             'freight_algo' => 'INTEGER DEFAULT 1',
+            // 1 = 按含税价报的单（20261230），见 includes/price_basis.php。老单子都是 0，一个数都不变
+            'price_incl_tax' => 'INTEGER NOT NULL DEFAULT 0',
         ] as $col => $ddl) {
             if (!in_array($col, $qcols2, true)) $pdo->exec("ALTER TABLE customer_quotes ADD COLUMN {$col} {$ddl}");
         }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Alert, InputNumber, Modal, Radio, Select, Space, Switch, Typography, message } from 'antd'
 import { api } from '../../api'
-import { FREIGHT_MODE_HINT, FREIGHT_MODE_OPTIONS } from '../../utils/freight'
+import { FREIGHT_MODE_HINT, FREIGHT_MODE_OPTIONS, freightCharged } from '../../utils/freight'
+import { PayLine } from './PriceBasis'
 import type { FreightMode } from '../../utils/freight'
 
 /**
@@ -136,10 +137,13 @@ export function FreightPicker({
   value,
   onChange,
   currency,
+  taxTag = '',
 }: {
   value: FreightValue
   onChange: (v: FreightValue) => void
   currency?: string
+  /** 这里填的运费是含税还是不含税：'（含税）' / '（不含税）'；不涉税的单不传 */
+  taxTag?: string
 }) {
   const sym = currency === 'CNY' ? '¥' : 'Rp'
   return (
@@ -152,11 +156,11 @@ export function FreightPicker({
           options={FREIGHT_MODE_OPTIONS}
           onChange={(e) => onChange({ ...value, mode: e.target.value })}
         />
-        {value.mode === 'in_price' && (
+        {freightCharged(value.mode) && (
           <InputNumber
             min={0}
-            style={{ width: 200 }}
-            addonBefore="总运费"
+            style={{ width: taxTag ? 270 : 200 }}
+            addonBefore={`总运费${taxTag}`}
             prefix={sym}
             value={value.amount || undefined}
             formatter={(v) => `${v ?? ''}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
@@ -167,8 +171,8 @@ export function FreightPicker({
         {value.mode === 'absorb' && (
           <InputNumber
             min={0}
-            style={{ width: 220 }}
-            addonBefore="运费成本"
+            style={{ width: taxTag ? 290 : 220 }}
+            addonBefore={`运费成本${taxTag}`}
             prefix={sym}
             value={value.amount || undefined}
             placeholder="可后补"
@@ -243,6 +247,8 @@ export function OpenOrderModal({
   }
 
   const taxChanged = hasTax !== Number(quote?.tax_rate ?? 0.11) > 0
+  // 这张单是按含税价报的（20261230）
+  const quotedIncl = Number(quote?.price_incl_tax || 0) === 1
 
   return (
     <Modal
@@ -274,7 +280,10 @@ export function OpenOrderModal({
         <div>
           <Typography.Text strong>PPN</Typography.Text>
           <div style={{ marginTop: 6 }}>
-            <Switch checked={hasTax} onChange={setHasTax} checkedChildren="加 PPN 11%" unCheckedChildren="不加 PPN" />
+            <Switch checked={hasTax} onChange={setHasTax} checkedChildren={quotedIncl ? '含 PPN 11%' : '加 PPN 11%'} unCheckedChildren="不加 PPN" />
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <PayLine net={Number(quote?.total || 0)} rate={hasTax ? 0.11 : 0} incl={quotedIncl} currency={currency} />
           </div>
         </div>
         {pay.channel === 'private_cny' && currency !== 'CNY' && (
@@ -285,7 +294,14 @@ export function OpenOrderModal({
             description="开单不会换算币种。要按人民币收款，请先在「编辑商机概览」里把币种改成人民币、按人民币重新报价，再开单。"
           />
         )}
-        {taxChanged && (
+        {quotedIncl && !hasTax ? (
+          <Alert
+            type="warning"
+            showIcon
+            message="这张单报的是含税价，去掉 PPN 后客户只付不含税的那部分"
+            description="要是谈好的就是原来那个数、只是不开税票，先到「修改报价单」里把价格改好，再来开单。"
+          />
+        ) : taxChanged && (
           <Alert type="info" showIcon message="PPN 和报价单上的不一样，开单后报价单和发票都按这里的设置算税" />
         )}
         <div style={{ fontSize: 12, color: '#8c8c8c' }}>

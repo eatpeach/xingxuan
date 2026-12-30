@@ -223,9 +223,14 @@ function normPaymentChannel($v, string $currency = 'IDR'): string
     return in_array($v, PAYMENT_CHANNELS, true) ? $v : '';
 }
 
-/** 从请求里取商机的运费 / 付款方式（没传的字段沿用 $row） */
+/** 从请求里取商机的运费 / 付款方式（没传的字段沿用 $row）。运费带了就按它的口径（含税 / 不含税）换成不含税入库 */
 function _inquiryDealTerms(array $input, array $row, string $currency): array
 {
+    $freight = (float) ($row['freight_amount'] ?? 0);
+    if (array_key_exists('freight_amount', $input)) {
+        [, $pf] = priceInclFromInput($input, $row);
+        $freight = priceStored(max(0.0, (float) $input['freight_amount']), $pf);
+    }
     $channel = array_key_exists('payment_channel', $input)
         ? normPaymentChannel($input['payment_channel'], $currency)
         : normPaymentChannel($row['payment_channel'] ?? '', $currency);
@@ -236,7 +241,7 @@ function _inquiryDealTerms(array $input, array $row, string $currency): array
     if ($channel === 'factory') $account = null;
     return [
         'freight_mode' => array_key_exists('freight_mode', $input) ? freightMode($input['freight_mode']) : freightMode($row['freight_mode'] ?? 'collect'),
-        'freight_amount' => array_key_exists('freight_amount', $input) ? max(0.0, (float) $input['freight_amount']) : (float) ($row['freight_amount'] ?? 0),
+        'freight_amount' => $freight,
         'payment_channel' => $channel,
         'payment_account_id' => $account,
     ];
@@ -314,12 +319,14 @@ function handle_createInquiry(PDO $pdo, array $input, array $user): void
     $currency = strtoupper((string) ($input['currency'] ?? 'IDR'));
     if (!in_array($currency, ['IDR', 'CNY'], true)) $currency = 'IDR';
 
-    $terms = _inquiryDealTerms($input, [], $currency);
+    $terms = _inquiryDealTerms($input, ['tax_rate' => $taxRate, 'tax_included' => $taxIncluded], $currency);
+    // 按含税价报的单（20261230）：之后这个商机里填的成本价、售价、运费都是含税数，见 includes/price_basis.php
+    $incl = !empty($input['price_incl_tax']) && $taxRate > 0 && !$taxIncluded ? 1 : 0;
     $no = nextInquiryNo($pdo);
     $st = $pdo->prepare("INSERT INTO inquiries
-        (no, customer_id, title, status, deadline, remark, created_by, tax_included, tax_rate, currency,
+        (no, customer_id, title, status, deadline, remark, created_by, tax_included, tax_rate, currency, price_incl_tax,
          freight_mode, freight_amount, payment_channel, payment_account_id)
-        VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     $st->execute([
         $no,
         $cid,
@@ -330,6 +337,7 @@ function handle_createInquiry(PDO $pdo, array $input, array $user): void
         $taxIncluded,
         $taxRate,
         $currency,
+        $incl,
         $terms['freight_mode'],
         $terms['freight_amount'],
         $terms['payment_channel'],
@@ -1064,6 +1072,9 @@ function handle_compareInquiry(PDO $pdo, array $input): void
         'inquiry_id' => $id,
         'rows' => $rows,
         'currency' => strtoupper((string) ($row['currency'] ?? 'IDR')),
+        // 下面所有价格都是库里的不含税数；页面按 price_incl_tax 换成含税的显示和填写（20261230）
+        'price_incl_tax' => (int) ($row['price_incl_tax'] ?? 0),
+        'tax_rate' => (int) ($row['tax_included'] ?? 0) === 1 ? 0.0 : (float) ($row['tax_rate'] ?? 0),
         'freight_mode' => freightMode($fq['freight_mode'] ?? 'collect'),
         'freight_amount' => (float) ($fq['freight_amount'] ?? 0),
         // 已有对客报价单时把它当前的内容带出去：对比表要按报价单显示（成本 / 售价 / 数量 / 选的哪家），
@@ -1073,6 +1084,60 @@ function handle_compareInquiry(PDO $pdo, array $input): void
             'items' => $cqItems,
         ] : null,
     ]);
+}
+
+/**
+ * 换「这个商机的价格填的是含税价还是不含税价」（20261230，报价页上那个切换按钮）。
+ *
+ * 输入：inquiry_id, price_incl_tax（换成哪种）, how
+ *   how = convert 价格本身没变，只是换一种写法（33,783.78 → 37,500）：库里存的不含税数不用动
+ *   how = keep    数字不变，它们本来就是另一种口径，当初填错了（填的 37,500 其实是含税价）：
+ *                 把这个商机里已经填的供应商报价、运费按新口径重新换算入库
+ * 已经生成的对客报价单不动（要重新生成，或者去「修改报价单」里换）。
+ */
+function handle_setInquiryPriceBasis(PDO $pdo, array $input, array $user): void
+{
+    $id = (int) ($input['inquiry_id'] ?? 0);
+    $row = _loadInquiry($pdo, $id, false);
+    $on = !empty($input['price_incl_tax']) ? 1 : 0;
+    $how = (string) ($input['how'] ?? 'convert');
+    if (!in_array($how, ['keep', 'convert'], true)) jsonError('参数错误');
+    if ($on && ((float) $row['tax_rate'] <= 0 || (int) $row['tax_included'] === 1)) {
+        jsonError('这个商机没有加 PPN，不用选含税价；要加税先到「编辑商机概览」里把税点打开');
+    }
+    $was = (int) ($row['price_incl_tax'] ?? 0);
+    if ($was === $on) jsonOk(['price_incl_tax' => $on, 'changed_prices' => 0]);
+
+    $old = priceFactor($row);
+    $new = priceFactor(['price_incl_tax' => $on] + $row);
+    $n = 0;
+    $pdo->beginTransaction();
+    try {
+        if ($how === 'keep' && abs($old - $new) > 1e-9) {
+            $st = $pdo->prepare("SELECT i.id, i.supplier_price, i.quote_id FROM supplier_quote_items i
+                JOIN supplier_quotes q ON q.id = i.quote_id WHERE q.inquiry_id = ?");
+            $st->execute([$id]);
+            $up = $pdo->prepare("UPDATE supplier_quote_items SET supplier_price = ? WHERE id = ?");
+            $sqs = [];
+            foreach ($st->fetchAll() as $r) {
+                if ((float) $r['supplier_price'] <= 0) continue;
+                $up->execute([priceStored(priceShown((float) $r['supplier_price'], $old), $new), (int) $r['id']]);
+                $sqs[(int) $r['quote_id']] = true;
+                $n++;
+            }
+            $sum = $pdo->prepare("UPDATE supplier_quotes SET total = (SELECT COALESCE(SUM(supplier_price * qty), 0) FROM supplier_quote_items WHERE quote_id = ?) WHERE id = ?");
+            foreach (array_keys($sqs) as $sid) $sum->execute([$sid, $sid]);
+            $pdo->prepare("UPDATE inquiries SET freight_amount = ? WHERE id = ?")
+                ->execute([priceStored(priceShown((float) ($row['freight_amount'] ?? 0), $old), $new), $id]);
+        }
+        $pdo->prepare("UPDATE inquiries SET price_incl_tax = ?, updated_at = datetime('now','localtime') WHERE id = ?")->execute([$on, $id]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
+    opLog($pdo, 'inquiry', $id, 'price_basis', ($on ? '改成按含税价填' : '改成按不含税价填') . ($how === 'keep' ? "，已填的数字不变（{$n} 个供应商价重新换算）" : '，已填的价格换算'), (int) $user['id']);
+    jsonOk(['price_incl_tax' => $on, 'changed_prices' => $n]);
 }
 
 /** 询价附件允许的扩展名 → 落盘时用的扩展名（20260810-14）

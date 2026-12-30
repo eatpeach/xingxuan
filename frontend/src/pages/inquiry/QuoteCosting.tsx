@@ -4,6 +4,7 @@ import { DownloadOutlined, DownOutlined, EditOutlined, EyeInvisibleOutlined, Rig
 import { api } from '../../api'
 import { costingLine, costingSummary, fmtCostingMoney, fmtCostingPct, summaryText } from '../../utils/costing'
 import type { CostingLine, CostingSummary } from '../../utils/costing'
+import { priceShown } from '../../utils/priceBasis'
 
 /**
  * 内部核算（不对客户显示）—— 20261217
@@ -54,6 +55,10 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
 
   const cur = data?.currency || quote.currency || 'IDR'
   const sym = cur === 'CNY' ? '¥' : 'Rp'
+  // 按含税价报的单（20261230）：两列单价显示 / 填写含税数（跟报价时填的一样），金额和毛利仍然按不含税算
+  const k = Number(data?.price_incl_tax || 0) ? 1 + Number(data.tax_rate || 0) : 1
+  const unitTag = k > 1 ? '（含税）' : ''
+  const amtTag = k > 1 ? '（不含税）' : ''
   const money = (v: number | null | undefined, empty?: string) => {
     const t = fmtCostingMoney(v, cur, empty)
     return v === null || v === undefined || !Number.isFinite(v) ? t : `${sym} ${t}`
@@ -69,14 +74,14 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
         {
           qty: l.qty,
           sell_price: l.sell_price,
-          cost_price: l.item_id in draft ? draft[l.item_id] : l.cost_price,
+          cost_price: l.item_id in draft ? (draft[l.item_id] === null ? null : Number(draft[l.item_id]) / k) : l.cost_price,
           source_supplier_quote_item_id: l.has_source ? 1 : 0,
         },
         data?.quote_type || '',
         data?.tax_divisor || 1,
       ),
     }))
-  }, [data, editing, draft])
+  }, [data, editing, draft, k])
   const summary: CostingSummary | null = useMemo(
     () => (editing ? costingSummary(lines) : data?.summary || null),
     [data, editing, lines],
@@ -85,7 +90,7 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
 
   const startEdit = () => {
     const d: Record<number, number | null> = {}
-    for (const l of data?.lines || []) d[l.item_id] = l.has_cost ? l.cost_price : null
+    for (const l of data?.lines || []) d[l.item_id] = l.has_cost ? priceShown(l.cost_price, k) : null
     setDraft(d)
     setEditing(true)
     setOpen(true)
@@ -96,6 +101,7 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
     try {
       const r = await api.post('saveQuoteCosts', {
         quote_id: quote.id,
+        price_incl_tax: k > 1 ? 1 : 0,
         costs: Object.entries(draft).map(([item_id, cost_price]) => ({ item_id: Number(item_id), cost_price: cost_price ?? '' })),
       })
       setData(r.data)
@@ -143,7 +149,7 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
           <span className="muted" style={{ fontSize: 12 }}>加载中…</span>
         ) : summary ? (
           <Space size={14} wrap style={{ fontSize: 13 }}>
-            <span>报价合计 <strong style={numCell}>{money(summary.quote_total)}</strong></span>
+            <span>报价合计{amtTag} <strong style={numCell}>{money(summary.quote_total)}</strong></span>
             <span>成本合计 <strong style={numCell}>{summary.complete ? money(summary.cost_total) : st.profit}</strong></span>
             <span>毛利额 <strong style={{ ...numCell, ...red(st.negative) }}>{summary.complete ? `${sym} ${st.profit}` : st.profit}</strong></span>
             <span>整单毛利率 <strong style={{ ...numCell, ...red(st.negative) }}>{st.pct}</strong></span>
@@ -183,14 +189,14 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
               { title: '数量', dataIndex: 'qty', width: 80, align: 'right' as const, render: (v: number) => <span style={numCell}>{Number(v).toLocaleString()}</span> },
               { title: '单位', dataIndex: 'unit', width: 56, align: 'center' as const },
               {
-                title: inPrice ? '报价单价（不含运费）' : '报价单价',
+                title: inPrice ? `报价单价${k > 1 ? '（含税，不含运费）' : '（不含运费）'}` : `报价单价${unitTag}`,
                 width: 130,
                 align: 'right' as const,
-                render: (_: any, l: any) => <span style={numCell}>{money(l.unit_price)}</span>,
+                render: (_: any, l: any) => <span style={numCell}>{money(priceShown(l.unit_price, k))}</span>,
               },
-              { title: '报价金额', width: 140, align: 'right' as const, render: (_: any, l: any) => <span style={numCell}>{money(l.quote_amount)}</span> },
+              { title: `报价金额${amtTag}`, width: 140, align: 'right' as const, render: (_: any, l: any) => <span style={numCell}>{money(l.quote_amount)}</span> },
               {
-                title: '供应商成本单价',
+                title: `供应商成本单价${unitTag}`,
                 width: 150,
                 align: 'right' as const,
                 onHeaderCell: () => ({ style: { background: '#fff7cc' } }),
@@ -207,20 +213,20 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
                       onChange={(v) => setDraft((d) => ({ ...d, [l.item_id]: v === null || v === undefined || `${v}` === '' ? null : Number(v) }))}
                     />
                   ) : l.has_cost ? (
-                    <span style={numCell}>{money(l.cost_price)}</span>
+                    <span style={numCell}>{money(priceShown(l.cost_price, k))}</span>
                   ) : (
                     <span style={{ color: '#d46b08' }}>未填成本</span>
                   ),
               },
               {
-                title: '成本金额',
+                title: `成本金额${amtTag}`,
                 width: 140,
                 align: 'right' as const,
                 onHeaderCell: () => ({ style: { background: '#fff7cc' } }),
                 render: (_: any, l: any) => (l.has_cost ? <span style={numCell}>{money(l.cost_amount)}</span> : <span style={{ color: '#d46b08' }}>未填成本</span>),
               },
               {
-                title: '毛利额',
+                title: `毛利额${amtTag}`,
                 width: 140,
                 align: 'right' as const,
                 onHeaderCell: () => ({ style: { background: '#fff7cc' } }),
@@ -258,10 +264,12 @@ export function QuoteCostingPanel({ quote, onDone }: { quote: any; onDone?: () =
             }
           />
           <div className="muted" style={{ fontSize: 12, marginTop: 6, lineHeight: 1.8 }}>
-            毛利额 = 报价金额 − 成本金额；毛利率 = 毛利额 ÷ 报价金额；整单毛利率 = 毛利额合计 ÷ 报价合计。金额都按不含税算，成本单价请按不含税填。
+            毛利额 = 报价金额 − 成本金额；毛利率 = 毛利额 ÷ 报价金额；整单毛利率 = 毛利额合计 ÷ 报价合计。
+            {k > 1 ? '这张单按含税价报的：成本单价填含税数，金额和毛利已经换算成不含税。' : '金额都按不含税算，成本单价请按不含税填。'}
             {summary && !summary.complete && summary.lines > 0 && <> 还有 {summary.missing_cost_lines} 行没填成本，填全之后才出整单的成本合计和毛利。</>}
-            {inPrice && <> 这单运费 {money(Number(data.freight_amount))} 已分摊进客户看到的单价；这里的报价单价、报价金额是分摊前的货物价格，运费不算利润。</>}
-            {absorb && <> 这单运费 {money(Number(data.freight_amount))} 由我方承担，没有计入上面的毛利。</>}
+            {inPrice && <> 这单运费 {money(Number(data.freight_amount))}{amtTag} 已分摊进客户看到的单价；这里的报价单价、报价金额是分摊前的货物价格，运费不算利润。</>}
+            {data.freight_mode === 'separate' && Number(data.freight_amount) > 0 && <> 这单运费 {money(Number(data.freight_amount))}{amtTag} 在单据上单独列了一行，运费不算利润，没有计入上面。</>}
+            {absorb && <> 这单运费 {money(Number(data.freight_amount))}{amtTag} 由我方承担，没有计入上面的毛利。</>}
             {Number(data.tax_divisor) > 1 && <> 这张单的客户单价是含税价，这里已经换算成不含税。</>}
           </div>
         </div>
@@ -306,7 +314,7 @@ export function OrderCostingSummary({ costing }: { costing: any }) {
     <div style={{ marginBottom: 12, padding: '8px 12px', border: '1px dashed #d4b106', borderRadius: 8, background: '#fffdf0', fontSize: 13 }}>
       <Space size={18} wrap>
         <span style={{ color: '#614700', fontWeight: 600 }}><EyeInvisibleOutlined /> 内部核算（不对客户显示）</span>
-        {item('报价合计', `${sym} ${fmtCostingMoney(s.quote_total, cur)}`)}
+        {item(Number(costing.price_incl_tax || 0) ? '报价合计（不含税）' : '报价合计', `${sym} ${fmtCostingMoney(s.quote_total, cur)}`)}
         {item('成本合计', s.complete ? `${sym} ${fmtCostingMoney(s.cost_total, cur)}` : st.profit, false, !s.complete)}
         {item('毛利额', s.complete ? `${sym} ${st.profit}` : st.profit, st.negative, !s.complete)}
         {item('毛利率', st.pct, st.negative, !s.complete)}

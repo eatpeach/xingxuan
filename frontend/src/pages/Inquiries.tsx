@@ -34,6 +34,9 @@ import { DealConfirmButton, DealConfirmLogs, DealLastAction, canOperateDeal, cha
 import { CorpTodoButton } from '../components/CorpTodo'
 import { OpenOrderModal, PaymentPicker, normChannel, useActiveAccounts, channelDefaults } from './inquiry/DealTerms'
 import type { PaymentValue } from './inquiry/DealTerms'
+import { PayLine } from './inquiry/PriceBasis'
+import { amountShown, inclOn, priceFactor, priceShown } from '../utils/priceBasis'
+import { freightCharged } from '../utils/freight'
 import FactoryRebatePanel from './inquiry/FactoryRebate'
 import { AppendQuoteItemsButton, QuoteAppendPanel, canEditLockedQuote, isQuoteLocked } from './inquiry/QuoteAppend'
 import QuoteFreightButton, { freightTagText } from './inquiry/QuoteFreight'
@@ -67,7 +70,7 @@ function fmtAmt(cur: string, n: number): string {
   return `Rp ${Math.round(n).toLocaleString()}`
 }
 
-/** 印尼增值税率。税点只有「含税 = 报价外加这个百分比」和「不含税 = 不涉税」两种，不让手填 */
+/** 印尼增值税率，不让手填。税点三种：填不含税价另加、填含税价（已在里面，20261230）、不加税 */
 const VAT_PCT = 11
 
 /** 秒 → 「3天2小时」这种好读的时长；不足 1 分钟按刚刚算 */
@@ -549,6 +552,8 @@ function NewInquiry({
   // 税只有「加」和「没有」两种：税率 > 0 就在报价基础上加，= 0 就是不涉税。
   // tax_included 恒为 0（价外加税），列还在是为了兼容存量数据，UI 不再暴露。
   const [taxRate, setTaxRate] = useState<number>(11)
+  // 报给客户的是含税价：之后成本、单价、运费都直接填含税数，单据上就印这些数（20261230）
+  const [priceIncl, setPriceIncl] = useState(false)
   // 付款方式（默认对公 + 对公账户 + 加 PPN）/ 运费方式（默认到付）——20261112
   const accounts = useActiveAccounts()
   const [pay, setPay] = useState<PaymentValue>({ channel: 'company', accountId: null })
@@ -681,6 +686,7 @@ function NewInquiry({
         currency,
         tax_included: 0,
         tax_rate: taxRate / 100,
+        price_incl_tax: taxRate > 0 && priceIncl ? 1 : 0,
         payment_channel: pay.channel,
         payment_account_id: pay.channel === 'factory' ? null : pay.accountId,
       })
@@ -690,6 +696,7 @@ function NewInquiry({
       setAiText('')
       setCurrency('IDR')
       setTaxRate(11)
+      setPriceIncl(false)
       setPay({ channel: 'company', accountId: channelDefaults('company', accounts).accountId })
       form.resetFields()
       onOk()
@@ -740,7 +747,7 @@ function NewInquiry({
           />
           <ProFormText name="title" label="标题" />
 
-          <Form.Item label="货币 / 含税 / 税率" style={{ marginBottom: 8 }}>
+          <Form.Item label="货币 / 税点" style={{ marginBottom: 8 }}>
             <Space wrap size={16}>
               <span>
                 <Typography.Text type="secondary" style={{ marginRight: 8 }}>货币</Typography.Text>
@@ -749,22 +756,29 @@ function NewInquiry({
                   <Radio.Button value="CNY">人民币 ¥</Radio.Button>
                 </Radio.Group>
               </span>
-              {/* 不让手填税率：含税 = 在报价外加 VAT_PCT%，不含税 = 不涉税 */}
+              {/* 不让手填税率。报给客户的是含税价就选「填含税价」，不用自己除以 1.11 */}
               <span>
                 <Typography.Text type="secondary" style={{ marginRight: 8 }}>税点</Typography.Text>
-                <Switch
-                  checked={taxRate > 0}
-                  onChange={(on) => setTaxRate(on ? VAT_PCT : 0)}
-                  checkedChildren="含税"
-                  unCheckedChildren="不含税"
-                />
-                <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
-                  {taxRate > 0 ? `报价外加 ${VAT_PCT}% VAT` : '不涉税，单据不显示 VAT'}
-                </Typography.Text>
+                <Radio.Group
+                  value={taxRate > 0 ? (priceIncl ? 'incl' : 'add') : 'none'}
+                  onChange={(e) => {
+                    setTaxRate(e.target.value === 'none' ? 0 : VAT_PCT)
+                    setPriceIncl(e.target.value === 'incl')
+                  }}
+                >
+                  <Radio.Button value="add">不含税价，另加 {VAT_PCT}%</Radio.Button>
+                  <Radio.Button value="incl">含税价，{VAT_PCT}% 已在里面</Radio.Button>
+                  <Radio.Button value="none">不加税</Radio.Button>
+                </Radio.Group>
               </span>
             </Space>
             <div style={{ marginTop: 4, fontSize: 12, color: '#8c8c8c' }}>
-              此设置会发送给所有供应商；客户报价单也沿用同样设置。
+              {taxRate <= 0
+                ? '不涉税，单据不显示 VAT。'
+                : priceIncl
+                  ? '之后成本、单价、运费都直接填报给客户的含税数，报价单和发票上就印这些数，合计 = 各行相加，不再另外加税。'
+                  : `之后成本、单价、运费都填不含税数，报价单和发票在合计上另加 ${VAT_PCT}%。`}
+              供应商链接上让他们填的始终是不含税单价。
             </div>
           </Form.Item>
 
@@ -1165,7 +1179,9 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                 <span className="v">
                   <Tag color={Number(data.tax_rate) > 0 ? 'cyan' : 'default'} bordered={false}>
                     {/* 税率 0 = 不涉税，别再显示「不含税 · VAT 0%」这种自相矛盾的标签 */}
-                    {Number(data.tax_rate) > 0 ? `加 VAT ${(Number(data.tax_rate) * 100).toFixed(0)}%` : '不涉税'}
+                    {Number(data.tax_rate) > 0
+                      ? inclOn(quotes[0] || data) ? `含税价（${(Number(data.tax_rate) * 100).toFixed(0)}% 已在里面）` : `加 VAT ${(Number(data.tax_rate) * 100).toFixed(0)}%`
+                      : '不涉税'}
                   </Tag>
                 </span>
               </div>
@@ -1368,18 +1384,18 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
               pagination={false}
               locale={{ emptyText: '还没有供应商报价' }}
               expandable={{
-                expandedRowRender: (sq: any) => <SupplierQuoteItems quoteId={sq.id} currency={sq.currency} />,
+                expandedRowRender: (sq: any) => <SupplierQuoteItems quoteId={sq.id} currency={sq.currency} factor={priceFactor(data)} />,
               }}
               columns={[
                 { title: '单号', dataIndex: 'no', width: 150 },
                 { title: '供应商', dataIndex: 'supplier_name', width: 180 },
                 {
-                  title: '金额',
+                  title: inclOn(data) ? '金额（含税）' : '金额',
                   align: 'right' as const,
                   width: 150,
                   render: (_, sq: any) => (
                     <strong style={{ whiteSpace: 'nowrap' }}>
-                      {(sq.currency === 'CNY' ? '¥ ' : 'Rp ') + Math.round(Number(sq.total)).toLocaleString()}
+                      {(sq.currency === 'CNY' ? '¥ ' : 'Rp ') + Math.round(amountShown(Number(sq.total), priceFactor(data), sq.currency)).toLocaleString()}
                     </strong>
                   ),
                 },
@@ -1447,7 +1463,8 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 14,
+                        flexWrap: 'wrap',
+                        gap: '8px 14px',
                         padding: '12px 14px',
                         border: '1px solid #f0f0f0',
                         borderRadius: 8,
@@ -1455,9 +1472,8 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                       }}
                     >
                       <strong>{q.no}</strong>
-                      <strong style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                        {(q.currency === 'CNY' ? '¥ ' : 'Rp ') + Math.round(Number(q.total)).toLocaleString()}
-                      </strong>
+                      {/* 直接显示客户一共要付的（含税），好和当初报的数对 */}
+                      <PayLine net={Number(q.total)} rate={Number(q.tax_included) ? 0 : Number(q.tax_rate || 0)} incl={inclOn(q)} currency={q.currency} size={15} compact />
                       <Tag color={quoteStatusTag(q.status).color} style={{ marginInlineEnd: 0 }}>
                         {quoteStatusTag(q.status).text}
                       </Tag>
@@ -1480,7 +1496,7 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                       {q.invoice_no && (
                         <span className="muted" style={{ fontSize: 12 }}>发票 {q.invoice_no}</span>
                       )}
-                      <Tag color={q.freight_mode === 'in_price' ? 'blue' : q.freight_mode === 'absorb' ? 'purple' : 'default'} style={{ marginInlineEnd: 0 }}>
+                      <Tag color={freightCharged(q.freight_mode) ? 'blue' : q.freight_mode === 'absorb' ? 'purple' : 'default'} style={{ marginInlineEnd: 0 }}>
                         {freightTagText(q)}
                       </Tag>
                       {/* 多供应商：长清单常常几家分供，这里直接标出来 */}
@@ -1571,12 +1587,19 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                   {
                     title: '金额',
                     align: 'right' as const,
-                    width: 140,
-                    render: (_, o: any) => (
-                      <strong style={{ whiteSpace: 'nowrap' }}>
-                        {(o.currency === 'CNY' ? '¥ ' : 'Rp ') + Math.round(Number(o.total_amount || 0)).toLocaleString()}
-                      </strong>
-                    ),
+                    width: 150,
+                    render: (_, o: any) => {
+                      const rp = (n: any) => (o.currency === 'CNY' ? '¥ ' : 'Rp ') + Math.round(Number(n || 0)).toLocaleString()
+                      const taxed = Number(o.tax_rate) > 0 && !Number(o.tax_included) && Number(o.gross_total) > 0
+                      // 按含税价报的单先写含税数（跟单报的就是它），其余照旧先写不含税数
+                      const [main, sub] = taxed ? (inclOn(o) ? [o.gross_total, `不含税 ${rp(o.total_amount)}`] : [o.total_amount, `含税 ${rp(o.gross_total)}`]) : [o.total_amount, '']
+                      return (
+                        <div style={{ whiteSpace: 'nowrap' }}>
+                          <strong>{rp(main)}</strong>
+                          {sub && <div className="muted" style={{ fontSize: 11 }}>{sub}</div>}
+                        </div>
+                      )
+                    },
                   },
                   // 整单毛利（内部）：按报价明细实时算，成本没填全就不计算
                   {
@@ -1647,7 +1670,8 @@ function InquiryDetail({ id, onClose }: { id: number | null; onClose: () => void
                           deal={{
                             order_id: o.id,
                             order_no: o.no,
-                            amount: Number(o.total_amount || 0),
+                            // 按含税价报的单，到账的就是含税数
+                            amount: inclOn(o) ? Number(o.gross_total || 0) : Number(o.total_amount || 0),
                             currency: o.currency || 'IDR',
                             confirmed: !!o.deal_confirmed_at,
                             payment_channel: quotes.find((q: any) => q.id === o.quote_id)?.payment_channel || '',
@@ -1915,15 +1939,18 @@ function InquiryOverviewEdit({
             </Radio.Group>
           </Form.Item>
           <Form.Item name="has_tax" label="税点" valuePropName="checked">
-            <Switch checkedChildren="含税" unCheckedChildren="不含税" />
+            <Switch checkedChildren={`有 PPN ${VAT_PCT}%`} unCheckedChildren="不加 PPN" />
           </Form.Item>
         </Space>
-        {/* 「不含税」是价外加税，不是不涉税——这一条不写清楚，
-            用户以为关掉开关单据就没税了，实际只是从倒推变成外加 */}
+        {/* 开关只管有没有税；价格填的是含税价还是不含税价，在「对客报价」和「修改报价单」里换（20261230） */}
         <div className="muted" style={{ fontSize: 12, marginTop: 8, lineHeight: 1.8 }}>
-          <strong>含税</strong> = 报价单和发票都在报价基础上<strong>外加 {VAT_PCT}% VAT</strong>，合计 = 报价 × {(1 + VAT_PCT / 100).toFixed(2)}。
+          {Number(inquiry?.price_incl_tax || 0) === 1 ? (
+            <><strong>有 PPN</strong> = 这个商机的价格是按<strong>含税价</strong>填的，{VAT_PCT}% 已经在里面，合计 = 各行相加，不再另外加。</>
+          ) : (
+            <><strong>有 PPN</strong> = 报价单和发票都在报价基础上<strong>另加 {VAT_PCT}%</strong>，合计 = 报价 × {(1 + VAT_PCT / 100).toFixed(2)}。想直接填含税价，到「对客报价」里换。</>
+          )}
           <br />
-          <strong>不含税</strong> = 不涉税，单据不出现任何 VAT 行。
+          <strong>不加 PPN</strong> = 不涉税，单据不出现任何 VAT 行，客户只付不含税的数。
         </div>
         <Form.Item label="付款方式" style={{ marginTop: 16 }} extra="选好后自动带出收款账户、PPN 和币种，都可以再手动改">
           <PaymentPicker
@@ -2193,7 +2220,7 @@ ${dndStyles}
 `
 
 /** 供应商报价展开明细：展开时才拉取，避免详情页一次性打多个请求 */
-function SupplierQuoteItems({ quoteId, currency }: { quoteId: number; currency?: string }) {
+function SupplierQuoteItems({ quoteId, currency, factor = 1 }: { quoteId: number; currency?: string; /** 按含税价报的商机 = 1.11，单价显示含税数 */ factor?: number }) {
   const [rows, setRows] = useState<any[] | null>(null)
   useEffect(() => {
     let alive = true
@@ -2227,10 +2254,10 @@ function SupplierQuoteItems({ quoteId, currency }: { quoteId: number; currency?:
           render: (_, r: any) => `${Number(r.qty).toLocaleString()} ${r.unit || ''}`,
         },
         {
-          title: '单价',
+          title: factor > 1 ? '单价（含税）' : '单价',
           align: 'right' as const,
           width: 130,
-          render: (_, r: any) => sym + Math.round(Number(r.supplier_price)).toLocaleString(),
+          render: (_, r: any) => sym + Math.round(priceShown(Number(r.supplier_price), factor)).toLocaleString(),
         },
         { title: '货期', dataIndex: 'lead_time', width: 90, render: (v: string) => v || '-' },
         { title: '备注', dataIndex: 'remark', render: (v: string) => v || '-' },
@@ -2453,7 +2480,8 @@ function InternalQuoteEntry({
               ...it,
               brand: m.brand || '',
               model: m.model || '',
-              supplier_price: Number(m.supplier_price) > 0 ? Number(m.supplier_price) : null,
+              // 按含税价报的商机：这里填的、显示的都是含税数（库里存的是不含税）
+              supplier_price: Number(m.supplier_price) > 0 ? priceShown(Number(m.supplier_price), priceFactor(inquiry)) : null,
               lead_time: m.lead_time || '',
               remark: m.remark || '',
             }
@@ -2523,6 +2551,7 @@ function InternalQuoteEntry({
         inquiry_id: inquiry.id,
         supplier_id: supplierId,
         remark,
+        price_incl_tax: inclOn(inquiry) ? 1 : 0,
         items: priced,
       })
       message.success(
@@ -2729,7 +2758,7 @@ function InternalQuoteEntry({
                 ),
               },
               {
-                title: '单价 *',
+                title: Number(inquiry?.tax_rate) > 0 ? `单价${inclOn(inquiry) ? '（含税）' : '（不含税）'} *` : '单价 *',
                 width: 140,
                 render: (_, r: any, idx) => (
                   <InputNumber

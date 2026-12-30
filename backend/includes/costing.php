@@ -14,6 +14,8 @@
  *     （运费加进单价后客户看到的是 price_with_freight / line_total，那两列这里不用。）
  *  2. 金额按不含税算：现在的单子税都是另加的，sell_price 本来就不含税；
  *     存量的「价内含税」单（tax_included = 1）先 ÷ (1 + 税率) 再算。成本单价按不含税录入。
+ *     按含税价报的单（price_incl_tax = 1，20261230）：库里的单价和成本本来就已经换成不含税，这里不用再除；
+ *     页面上让人填 / 核对的单价和成本用含税数（unit_shown / cost_shown），毛利额照旧是不含税的。
  *  3. 成本没填就是没填，不当 0 去算：这一行的成本金额 / 毛利额 / 毛利率都是 null（页面显示「未填成本」）。
  *     只要有一行没填，整单的成本合计 / 毛利就不出数，免得拿半截成本算出个虚高的毛利。
  *     报价金额为 0 时毛利率是 null（页面显示「-」）。任何地方都不会出现 NaN / INF / 除以 0。
@@ -119,7 +121,7 @@ function costingSummary(array $lines): array
  */
 function quoteCosting(PDO $pdo, int $quoteId): array
 {
-    $st = $pdo->prepare("SELECT id, no, currency, markup_strategy, tax_included, tax_rate, freight_mode, freight_amount, total
+    $st = $pdo->prepare("SELECT id, no, currency, markup_strategy, tax_included, tax_rate, price_incl_tax, freight_mode, freight_amount, total
         FROM customer_quotes WHERE id = ?");
     $st->execute([$quoteId]);
     $q = $st->fetch();
@@ -148,6 +150,9 @@ function quoteCosting(PDO $pdo, int $quoteId): array
         'currency' => (string) ($q['currency'] ?: 'IDR'),
         'quote_type' => $type,
         'tax_divisor' => $div,
+        // 1 = 按含税价报的单：页面填成本、看单价用含税数（× tax_rate 换算）
+        'price_incl_tax' => priceInclOn($q) ? 1 : 0,
+        'tax_rate' => (float) $q['tax_rate'],
         'freight_mode' => $mode,
         'freight_amount' => $mode === 'collect' ? 0.0 : (float) $q['freight_amount'],
         'lines' => $lines,
