@@ -185,6 +185,13 @@ $eq('只有一遍认出来的行 → 标第 3 行', $has($o[2]['doubt'], '只有
 $eq('后面的行没有跟着错位', $o[3]['doubt'], []);
 $o = _aiMergeListReads($L(array_values($b)), $L($a));
 $eq('第一遍漏的行按原来的位置补回来', array_column($o, 'name'), ['PVC弯头', '镀锌方管', '自攻螺丝', '网线']);
+$b = $a; $b[2] = ['油漆', '', '18', '桶'];
+$o = _aiMergeListReads($L($b), $L($a));
+$eq('品名读得完全不同、数量一样 → 还是同一行，不变成两行', [count($o), $o[2]['name'], $has($o[2]['doubt'], '另一遍读成：自攻螺丝 3.5*25')], [4, '油漆', true]);
+$one = array_map(fn ($n) => [$n, '', '1', '台'], ['空调', '冰箱', '洗衣机', '热水器']);
+$o = _aiMergeListReads($L([$one[0], $one[2], $one[3]]), $L($one));
+$eq('数量全是 1、第一遍漏了一行 → 补回原位，别的行不错位', [array_column($o, 'name'), array_map('count', array_column($o, 'doubt'))], [['空调', '冰箱', '洗衣机', '热水器'], [0, 1, 0, 0]]);
+$b = $a; $b[0][3] = '米'; unset($b[2]);
 // 第三遍：w(行, 列, 值) 改一格
 $w = function (array $rows, int $i, int $k, string $v): array { $rows[$i][$k] = $v; return $rows; };
 $o = _aiMergeListReads($L($w($a, 0, 2, '85')), $L($a), $L($a));
