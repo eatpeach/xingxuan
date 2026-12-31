@@ -572,7 +572,7 @@ function NewInquiry({
         message.success(`认出 ${got} 行${res.info?.check_model ? '，两个模型各读一遍，读出来的一样' : ''}`)
       }
       if (res.fallback_model) {
-        message.warning(`最好的模型这次没用上，改用 ${res.fallback_model} 识别的，多核对一眼`, 5)
+        message.warning(`平时用的识别模型这次没用上，改用 ${res.fallback_model} 识别的，多核对一眼`, 5)
       }
       // 漏行、哪一页没读出来，这种要一直说到人看见
       for (const n of (res.notes || []) as string[]) message.warning(n, 12)

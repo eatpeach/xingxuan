@@ -89,7 +89,7 @@ export default function AiQuoteReader({
       // PHP 的空数组传过来是 []，有内容时是 {id: [...]}
       const doubts: Record<number, string[]> = Array.isArray(res.doubts) ? {} : res.doubts || {}
       const notes: string[] = [...(res.notes || [])]
-      if (res.fallback_model) notes.push(`最好的模型这次没用上，改用 ${res.fallback_model} 识别的，多核对一眼`)
+      if (res.fallback_model) notes.push(`平时用的识别模型这次没用上，改用 ${res.fallback_model} 识别的，多核对一眼`)
       const okText = res.total_ok
         ? `各行加起来和报价单上的总价 ${num(res.subtotal)} 一致`
         : res.mode === 'table'

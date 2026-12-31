@@ -97,6 +97,35 @@ $eq('两遍一样 → 不提醒', [$o['doubts'], $o['notes']], [[], []]);
 $o = $chk($A(array_slice($three, 0, 2)), $A($three));
 $eq('第一遍漏的行，第二遍有 → 补进来并标出来', [count($o['items']), $has($o['doubts'][13] ?? [], '只有一遍对上')], [3, true]);
 
+echo "\n6b. 图糊、两遍对不上才看第三遍\n";
+$same = fn ($a, $b) => $a === $b;
+$eq('几遍里两遍一样的算数', array_map(fn ($v) => _aiVote($v, $same), [[7, 7, 7], [1, 7, 7], [7, 7, 1], [1, 2, 3], [null, 7, 7], [null, 7, null], [null, null, null]]),
+    [[0, true], [1, false], [0, false], [0, false], [1, true], [1, false], [null, true]]);
+// 三遍合起来：m / c / t 是三遍里第 2 行的单价
+$vote = function (string $m, string $c, string $t, array $meta = []) use ($A, $np, $cat): array {
+    $r = array_map(function ($p) use ($np) { $np[1]['p'] = $p; return $np; }, [$m, $c, $t]);
+    [$rows, $d] = _aiMergeQuoteReads($A($r[0]), $A($r[1]));
+    [$rows, $d] = _aiVotePrices($rows, $d, array_map($A, $r), 'IDR');
+    $o = _aiCheckQuoteRows($rows, $cat, $d, $meta + ['rows_seen' => 3]);
+    return [$o['items'][1]['supplier_price'], $o['doubts'], $o['notes']];
+};
+[$p, $d, $n] = $vote('137.000', '187.000', '187.000');
+$eq('后两遍一样 → 用它，三个数都给人看', [$p, $d], [187000.0, [12 => ['三遍读的单价不一样：Rp 137,000 / Rp 187,000 / Rp 187,000，填的是 Rp 187,000，看一眼原图']]]);
+$eq('照样提醒整张图不够清楚', $has($n, '这张图不够清楚'), true);
+[$p, $d] = $vote('137.000', '137.000', '187.000');
+$eq('前两遍一样、第三遍不一样 → 不改，但标出来（前两遍会一起看错）', [$p, $has($d[12] ?? [], '三遍读的单价不一样')], [137000.0, true]);
+[$p, $d, $n] = $vote('?', '187.000', '187.000');
+$eq('一遍没看清、另外两遍一样 → 不用标', [$p, $d, $n], [187000.0, [], []]);
+[$p, $d] = $vote('187.000', '?', '137.000');
+$eq('两遍看清的又不一样 → 标', [$p, $d[12] ?? []], [187000.0, ['三遍读的单价不一样：Rp 187,000 / 没看清 / Rp 137,000，填的是 Rp 187,000，看一眼原图']]);
+[$p, $d] = $vote('137.000', '187.000', '187.000', ['total' => '15.478.000']);
+$eq('总价一分不差 → 三遍的疑问也放下', [$p, $d], [187000.0, []]);
+$q = $np; $q[1]['p'] = '?';
+$o = $chk($A($np), $A($q));
+$eq('第一遍看清、第二遍没看清 → 也要标', [$o['doubts'][12] ?? [], $has($o['notes'], '这张图不够清楚')], [['两遍里只有一遍看清了单价，核对一下'], true]);
+$eq('要不要看第三遍：只看单价，单位、对行的疑问不算', array_map(fn ($x) => _aiPriceUnsure([$x]), ['两遍读的单价不一样：Rp 1 / Rp 2，看一眼原图', '两遍里只有一遍看清了单价，核对一下', '两遍读的单价不一样：Rp 1 / Rp 2，填的是和金额对得上的那个', '单位两遍读的不一样：个 / 米', '两遍里只有一遍对上了这一行，看一眼是不是它']),
+    [true, true, false, false, false]);
+
 echo "\n7. 逐行核对\n";
 $o = $chk($A([['id' => 11, 'n' => 'PVC弯头', 'u' => '米', 'q' => '35', 'p' => '12.500'], ['id' => 12, 'n' => '方管', 'u' => '根', 'q' => '62', 'p' => '12.5'], ['id' => 13, 'n' => '网线', 'q' => '61', 'p' => '?']]), null);
 $eq('报价按米、询价按个 → 提醒换算', $has($o['doubts'][11], '询价是 35 个，单价要换算'), true);
@@ -156,6 +185,21 @@ $eq('只有一遍认出来的行 → 标第 3 行', $has($o[2]['doubt'], '只有
 $eq('后面的行没有跟着错位', $o[3]['doubt'], []);
 $o = _aiMergeListReads($L(array_values($b)), $L($a));
 $eq('第一遍漏的行按原来的位置补回来', array_column($o, 'name'), ['PVC弯头', '镀锌方管', '自攻螺丝', '网线']);
+// 第三遍：w(行, 列, 值) 改一格
+$w = function (array $rows, int $i, int $k, string $v): array { $rows[$i][$k] = $v; return $rows; };
+$o = _aiMergeListReads($L($w($a, 0, 2, '85')), $L($a), $L($a));
+$eq('三遍里两遍是 35 → 填 35，标出来', [$o[0]['qty'], $o[0]['doubt']], [35.0, ['数量三遍读的不一样：85 / 35 / 35，填的是 35']]);
+$o = _aiMergeListReads($L($a), $L($a), $L($w($a, 0, 2, '85')));
+$eq('前两遍一样、第三遍不一样 → 不改，但标出来', [$o[0]['qty'], $has($o[0]['doubt'], '数量三遍读的不一样')], [35.0, true]);
+$o = _aiMergeListReads($L($w($a, 1, 0, '镀锌方营')), $L($a), $L($a));
+$eq('品名也是两遍一样的算数', [$o[1]['name'], $o[1]['doubt']], ['镀锌方管', ['另一遍读成：镀锌方营 40*40']]);
+$o = _aiMergeListReads($L($w($a, 3, 3, '来')), $L($w($a, 3, 3, '')), $L($a));
+$eq('单位三遍不一样 → 标', $has($o[3]['doubt'], '单位三遍读的不一样：来 / 米'), true);
+$o = _aiMergeListReads($L(array_values($b)), $L($a), $L($a));
+$eq('第一遍漏的行，后两遍都有 → 补回原位，提醒看一眼', [array_column($o, 'name')[2], $o[2]['doubt']], ['自攻螺丝', ['三遍里有一遍没有这一行，看看原图上有没有']]);
+$o = _aiMergeListReads($L($a), $L($a), $L(array_values($b)));
+$eq('第三遍漏了一行 → 那一行提醒，别的行不错位', [$has($o[2]['doubt'], '三遍里有一遍没有这一行'), $o[3]['doubt']], [true, []]);
+$eq('要不要看第三遍：只看数量', array_map(fn ($x) => _aiQtyUnsure([$x]), ['数量两遍读的不一样：35 / 85', '两遍里只有一遍看清了数量', '没认出数量，先填了 1', '单位两遍读的不一样：个 / 米', '另一遍读成：弯头']), [true, true, true, false, false]);
 $o = _aiMergeListReads($L([['灯', '', '?', '个']]), null);
 $eq('数量看不清 → 先填 1 并标出来', [$o[0]['qty'], $has($o[0]['doubt'], '没认出数量')], [1.0, true]);
 $eq('「35 个」写在一格里也能拆', [$L([['插座', '', '35 个', '']])[0]['qty'], $L([['插座', '', '35 个', '']])[0]['unit']], [35.0, '个']);
@@ -188,9 +232,14 @@ $eq('不认的参数', [$e(400, ['message' => "Unsupported value", 'param' => 'm
 $eq('没开通的模型 → 换一个', $e(404, ['message' => 'The model `x` does not exist or you do not have access to it.', 'code' => 'model_not_found'])['kind'], 'model');
 $eq('没余额 → 说人话', $has([$e(429, ['message' => 'You exceeded your current quota', 'code' => 'insufficient_quota'])['msg']], '充值'), true);
 $eq('太忙 → 换一个', $e(429, ['message' => 'Rate limit reached', 'code' => 'rate_limit_exceeded'])['kind'], 'rate');
-$eq('主识别和复核不是同一个模型', AI_READ_MODEL !== AI_CHECK_MODEL, true);
+$eq('主识别、复核、第三遍是三个不同的模型', count(array_unique([AI_READ_MODEL, AI_CHECK_MODEL, AI_JUDGE_MODEL])), 3);
+$eq('主识别换备用的时候，不会换成和复核一样的', _aiNextModel([AI_READ_MODEL]) !== AI_CHECK_MODEL, true);
+$cfg = ['vision_model' => AI_READ_MODEL, 'check_model' => AI_CHECK_MODEL, 'judge_model' => AI_JUDGE_MODEL];
+$look = function (array $c, array $r) use ($cfg) { $r += ['judged' => [], 'msgs' => [], 'main' => [], 'info' => ['seconds' => 10]]; return _aiThirdLook($c + $cfg, $r, [0]); };
+$eq('这几种情况不看第三遍：关掉了、和复核同一个模型、这一页看过了、时间不够', [$look(['judge_model' => ''], []), $look(['check_model' => AI_JUDGE_MODEL], []), $look([], ['judged' => [0]]), $look([], ['info' => ['seconds' => AI_READ_BUDGET - 10]])], [[], [], [], []]);
+$eq('只读到一遍的页要说一声', [_aiSingleNote(['single' => [], 'main' => [1]]), $has([_aiSingleNote(['single' => [0], 'main' => [1]])], '这张图这次只读到一遍'), $has([_aiSingleNote(['single' => [1, 2], 'main' => [1, 2, 3]])], '第 2、3 页这次只读到一遍')], ['', true, true]);
 
-$eq('文字模型、备用名单里都没有旧模型', array_values(array_filter([AI_READ_MODEL, AI_CHECK_MODEL, AI_TEXT_MODEL, ...AI_FALLBACK_MODELS], fn ($m) => !preg_match('/^gpt-([6-9]|\d{2,})[.\-]/', $m))), []);
+$eq('文字模型、备用名单里都没有旧模型', array_values(array_filter([AI_READ_MODEL, AI_CHECK_MODEL, AI_JUDGE_MODEL, AI_TEXT_MODEL, ...AI_FALLBACK_MODELS], fn ($m) => !preg_match('/^gpt-([6-9]|\d{2,})[.\-]/', $m))), []);
 // 哪个功能自己写死了一个模型名，以后换模型就会漏掉它
 $old = [];
 foreach (array_merge(glob(dirname(__DIR__) . '/api/handlers/*.php'), glob(dirname(__DIR__, 2) . '/scripts/*.php')) as $f) {
@@ -200,8 +249,8 @@ foreach (array_merge(glob(dirname(__DIR__) . '/api/handlers/*.php'), glob(dirnam
 }
 $eq('没有哪个功能自己写死模型名', $old, []);
 
-$eq('比较模型时临时指定', [_aiParseTry('read=gpt-6.1-terra; check=off; text=gpt-6-luna:medium'), _aiParseTry(''), _aiParseTry('read=off; check=http://x; foo=gpt-6'), _aiParseTry('check=gpt-6.2-sol')],
-    [['vision_model' => 'gpt-6.1-terra', 'check_model' => '', 'model' => 'gpt-6-luna:medium'], [], [], ['check_model' => 'gpt-6.2-sol']]);
+$eq('比较模型时临时指定', [_aiParseTry('read=gpt-6.1-terra; check=off; judge=off; text=gpt-6-luna:medium'), _aiParseTry(''), _aiParseTry('read=off; check=http://x; foo=gpt-6'), _aiParseTry('check=gpt-6.2-sol')],
+    [['vision_model' => 'gpt-6.1-terra', 'check_model' => '', 'judge_model' => '', 'model' => 'gpt-6-luna:medium'], [], [], ['check_model' => 'gpt-6.2-sol']]);
 
 echo "\n10. 等 AI 的时候不占着数据库\n";
 // 查询只取一行、不关游标，会一直占着读事务。等 AI 的十几秒里只要别人存过东西，这边再写就直接报 database is locked，整次识别白做（20261230 上线时撞到）

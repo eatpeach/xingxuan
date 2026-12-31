@@ -11,6 +11,7 @@
  * 现在的做法：
  *   1. 认图 / 认报价单 / 认清单统一用 AI_READ_MODEL，原图原尺寸送（系统设置里可以换模型，留空就用这里的）；
  *   2. 同一张图让 AI_CHECK_MODEL 独立再读一遍（和第一遍同时发，不多等），两遍不一样的行标出来给人看；
+ *      两遍的单价 / 数量对不上（图糊）时，才请 AI_JUDGE_MODEL 看第三遍，三遍里两遍一样的算数，照样标出来；
  *   3. 数字和单位让 AI 照抄原文，换算由代码做：_aiNum() / _aiQty()。不许 AI 自己把 12.500 改写成数字；
  *   4. 单价 × 数量 = 金额、各行相加 = 总价、单位口径、数量和询价是否一致，逐行核对，见 _aiCheckQuoteRows()。
  * 🔴 AI 不可能次次全对。要守住的是：拿不准的行一定标出来，绝不闷声填一个错的成本价。改这里时别把核对拿掉。
@@ -21,21 +22,31 @@
 /**
  * 识别用的模型。系统设置「识别模型」留空时用它；以后出了更好的，改这一行就行（参数差别见 _aiBuildPayload）。
  *
- * 为什么主读不是最贵的 gpt-6.3-astra：20261230 在线上拿 5 张编的单子（112 行）比过认错的处数 ——
- *   普通手机照片：sol 1 处、astra 1 处，不是同一处；
- *   很糊的小图：sol 10～16 处、astra 16～19 处、gpt-6.1-terra 20 处、gpt-5.4 54 处。
- * 抄字这件事 sol 更稳，想得更久（:medium）、图放大、锐化都没有用。astra 错的地方和 sol 不一样，正好拿来复核。
- * 换模型以后照这个办法再比一次，别只看名气和价钱。
+ * 抄字这件事最贵的不是最准的。20261230～31 在线上拿编的单子比过，每次有几行认错：
+ *                     普通手机照片 128 行   很糊的小图 112 行   一张图多少钱（美元）
+ *   gpt-6.2-sol            0                12～13            0.009
+ *   gpt-6.1-terra          2                16～18            0.005
+ *   gpt-6.3-astra          1（另一组图）    18                0.03～0.06
+ *   gpt-6-luna             6                45                0.001
+ * 想得更久（:medium）、图放大、锐化都没有用。换模型以后照这个办法再比一次（请求头 X-Ai-Try，见 _aiParseTry），别只看名气和价钱。
  */
 const AI_READ_MODEL = 'gpt-6.2-sol';
 /** 复核用的模型：另一个模型独立再读一遍。和上面同一个就没有复核的意义了 */
-const AI_CHECK_MODEL = 'gpt-6.3-astra';
+const AI_CHECK_MODEL = 'gpt-6.1-terra';
+/**
+ * 第三遍：前两遍的单价 / 数量对不上（图糊）时才请最贵的这个再看一遍，三遍里两遍一样的算数。
+ * 普通照片用不着它（6 张试下来一张都没用），一张图 1 美分多；很糊的图加上它，填错又没标出来的从 4～6 行降到 1 行（112 行里），
+ * 和每张图都让它复核一样稳，钱只在糊的那几张上花。
+ */
+const AI_JUDGE_MODEL = 'gpt-6.3-astra';
 /**
  * 文字用的模型：翻译物品名、合同条款、发票条款，写短视频文案。系统设置「文字模型」留空时用它。
- * 20261231 拿 45 行编的物品在线上比过：以前的 gpt-4o-mini 翻印尼语只翻了 9 行就停、另外 36 行空着，英文把「内爆」翻成
- * Internal Explosion Bolt；astra 45 行全翻，用的是印尼五金店的叫法（Watermur、Chain Block、Full Body Harness）；sol 也全翻，但更像直译。
+ * 20261231 拿 90 行编的物品和 6 条合同在线上比过（45 行翻一次的钱，美元）：
+ *   gpt-6.3-astra 0.11、gpt-6.2-sol 0.03、gpt-6.1-terra 0.012、gpt-6-luna 0.001。
+ * terra 和 astra 一样用印尼五金店的叫法（Water Mur、Check Valve、Jidar、Paranet），便宜九成；sol 更像直译；luna 会把「全铜」翻成纯铜、
+ * 「内爆」翻成 Dynabolt Internal。以前的 gpt-4o-mini 翻印尼语只翻了 9 行就停。
  */
-const AI_TEXT_MODEL = 'gpt-6.3-astra';
+const AI_TEXT_MODEL = 'gpt-6.1-terra';
 /**
  * 想用的模型账号没开通 / 太忙时，依次往下换（识别时换了会告诉前端）。
  * 只放够用的：再往下的旧模型（gpt-5.4、gpt-4o）会把单价、单位认错，宁可报错让人重试，也不要闷声给一个错的
@@ -144,12 +155,12 @@ function _aiNextModel(array $tried): ?string
  */
 function _aiParseTry(string $h): array
 {
-    $keys = ['read' => 'vision_model', 'check' => 'check_model', 'text' => 'model'];
+    $keys = ['read' => 'vision_model', 'check' => 'check_model', 'judge' => 'judge_model', 'text' => 'model'];
     $out = [];
     foreach (explode(';', $h) as $part) {
         [$k, $v] = array_map('trim', array_pad(explode('=', $part, 2), 2, ''));
         if (!isset($keys[$k]) || !preg_match('/^(off|gpt-[\w.\-]+(:\w+)?)$/', $v)) continue;
-        if ($v === 'off' && $k !== 'check') continue;
+        if ($v === 'off' && $k !== 'check' && $k !== 'judge') continue;
         $out[$keys[$k]] = $v === 'off' ? '' : $v;
     }
     return $out;
@@ -227,7 +238,7 @@ function _aiRunJobs(array $cfg, array $jobs, float $deadline): array
             if ($e['kind'] === 'param' && !isset($st[$i]['off'][$e['param']])) {
                 $st[$i]['off'][$e['param']] = true;
                 $start($i);
-            } elseif (in_array($e['kind'], ['model', 'rate', 'server'], true) && empty($jobs[$i]['optional'])) {
+            } elseif (in_array($e['kind'], ['model', 'rate', 'server'], true) && empty($jobs[$i]['optional']) && empty($jobs[$i]['solo'])) {
                 $next = _aiNextModel($st[$i]['tried']);
                 if ($next !== null) {
                     $st[$i]['model'] = $next;
@@ -302,11 +313,62 @@ function _aiDropRepeated(?array $first, ?array $page): ?array
 }
 
 /**
+ * 请最好的模型（AI_JUDGE_MODEL）照原来的问法再看一遍这几页。返回 [页 => 解析好的 JSON]。两种时候用：
+ *   前两遍的数字对不上；复核那遍没回来（太忙、超时），补一遍，免得只读一遍、错了也标不出来。
+ * 没回来、来不及就算了。$res 是 _aiReadPages() 的结果，用时、用量、看过哪几页记回去；看过的页不再看第二次。
+ */
+function _aiThirdLook(array $cfg, array &$res, array $pages): array
+{
+    $m = (string) ($cfg['judge_model'] ?? '');
+    $pages = array_values(array_diff($pages, $res['judged'] ?? []));
+    $left = min(AI_READ_BUDGET - (float) $res['info']['seconds'], 45);
+    if (!$pages || $m === '' || $m === $cfg['vision_model'] || $m === $cfg['check_model'] || $left < 20) return [];
+    $t0 = microtime(true);
+    $jobs = [];
+    foreach ($pages as $k) $jobs[$k] = ['messages' => $res['msgs'][$k], 'model' => $m, 'opts' => [], 'solo' => true];
+    $out = [];
+    foreach (_aiRunJobs($cfg, $jobs, $t0 + $left) as $k => $r) {
+        $res['info']['usage']['in'] += (int) ($r['data']['usage']['prompt_tokens'] ?? 0);
+        $res['info']['usage']['out'] += (int) ($r['data']['usage']['completion_tokens'] ?? 0);
+        $j = _aiJobJson($r);
+        if ($j !== null) $out[$k] = $k > 0 ? _aiDropRepeated($res['main'][0], $j) : $j;
+    }
+    $res['judged'] = array_merge($res['judged'] ?? [], array_keys($out));
+    $res['info']['seconds'] = round($res['info']['seconds'] + microtime(true) - $t0, 1);
+    if ($out) $res['info'] = ['judge_model' => $m, 'judge_pages' => count($res['judged'])] + $res['info'];
+    return $out;
+}
+
+/** 有几页只读到一遍（复核没回来，补的那遍也没有）：没有第二遍可对，错了标不出来，要说一声。没有这种页返回空 */
+function _aiSingleNote(array $res): string
+{
+    if (empty($res['single'])) return '';
+    $p = count($res['main']) > 1 ? '第 ' . implode('、', array_map(fn ($k) => $k + 1, $res['single'])) . ' 页' : '这张图';
+    return "{$p}这次只读到一遍，没有第二遍可以对，认错了也标不出来。逐行对一下原图，或者再识别一次";
+}
+
+/**
+ * 几遍读出来的同一格，两遍以上一样的算数。空着的不算。
+ * 返回 [用第几遍的（都空 = null），大家是不是都一样（只有一遍看清的不算）]
+ */
+function _aiVote(array $vals, callable $same): array
+{
+    $have = array_filter($vals, fn ($v) => $v !== null && $v !== '');
+    if (!$have) return [null, true];
+    foreach ($have as $i => $v) {
+        $n = count(array_filter($have, fn ($w) => $same($v, $w)));
+        if ($n >= 2) return [$i, $n === count($have)];
+    }
+    return [array_key_first($have), false];
+}
+
+/**
  * 读一份资料（几页图 / 一段文字）。每页单独问、同时问，所以页数多也不会更慢；图片再让复核模型独立读一遍。
  *
  * @param array $pages  每页的内容：图片传 ['image' => dataUrl]，文字传 ['text' => '…']
  * @param string $ask   交代给模型的那句话（会放在图前面）
- * @return array main：每页的 JSON（读失败的页是 null）；check：同上，没有复核就是 null；info：用了什么模型、几秒、错误
+ * @return array main：每页的 JSON（读失败的页是 null）；check：同上，没有复核就是 null；single：该复核、但只读到一遍的页；
+ *               msgs：每页的问法（看第三遍时照着问）；info：用了什么模型、几秒、错误
  */
 function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $withCheck = true, string $checkSys = ''): array
 {
@@ -365,9 +427,11 @@ function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $
         $usage['out'] += (int) ($r['data']['usage']['completion_tokens'] ?? 0);
     }
     $first = $res[0];
-    return [
+    $out = [
         'main' => $main,
         'check' => $chk,
+        'single' => [],
+        'msgs' => $msgs,
         'error' => $err,
         'info' => [
             'model' => $usedCheckAsMain ? $cfg['check_model'] : $first['model'],
@@ -378,6 +442,15 @@ function _aiReadPages(array $cfg, string $sys, array $pages, string $ask, bool $
             'usage' => $usage,
         ],
     ];
+    if ($check) {
+        $one = array_keys(array_filter($main, fn ($p, $k) => $p !== null && $chk[$k] === null, ARRAY_FILTER_USE_BOTH));
+        foreach (_aiThirdLook($cfg, $out, $one) as $k => $p) {
+            $out['check'][$k] = $p;
+            $out['info']['check_model'] ??= $cfg['judge_model'];
+        }
+        $out['single'] = array_values(array_filter($one, fn ($k) => $out['check'][$k] === null));
+    }
+    return $out;
 }
 
 /* ================= 二、数字和单位 ================= */
@@ -658,6 +731,8 @@ function _aiMergeQuoteReads(array $main, ?array $check, string $currency = 'IDR'
         if ($m['price'] === null && $c['price'] !== null) {
             $main[$at[$id]] = $c;
             if (!$c['proved']) $doubts[$id][] = '两遍里只有一遍看清了单价，核对一下';
+        } elseif ($m['price'] !== null && $c['price'] === null && !$m['proved']) {
+            $doubts[$id][] = '两遍里只有一遍看清了单价，核对一下';
         } elseif ($m['price'] !== null && $c['price'] !== null && abs($m['price'] - $c['price']) > 0.005 && !$m['proved']) {
             if ($c['proved']) {
                 $main[$at[$id]] = $c;
@@ -671,6 +746,40 @@ function _aiMergeQuoteReads(array $main, ?array $check, string $currency = 'IDR'
         }
     }
     return [array_values($main), $doubts];
+}
+
+/** 这一行的单价是不是几遍没读到一块去（和金额对得上、已经能定的不算） */
+function _aiPriceUnsure(array $ds): bool
+{
+    return (bool) preg_grep('/^[两三]遍.*单价.*看一眼原图|^两遍里只有一遍看清了单价/u', $ds);
+}
+
+/**
+ * 看了第三遍以后重新定单价：三遍里两遍一样的算数。$rows、$doubts 是前两遍合好的，$reads = [第一遍, 第二遍, 第三遍]。
+ * 和金额对得上的行（proved）不用投票。前两遍一样、第三遍不一样的也标出来：图糊的时候前两遍会一起看错。
+ */
+function _aiVotePrices(array $rows, array $doubts, array $reads, string $currency): array
+{
+    $sym = strtoupper($currency) === 'CNY' ? '¥' : 'Rp ';
+    $f = fn (?float $n) => $n === null ? '没看清' : $sym . number_format($n, $n == floor($n) ? 0 : 2);
+    $by = array_map(function (array $rs) {
+        $o = [];
+        foreach ($rs as $r) if ($r['id'] && !isset($o[$r['id']])) $o[$r['id']] = $r;
+        return $o;
+    }, array_values($reads));
+    foreach ($rows as $k => $r) {
+        $id = $r['id'];
+        if (!$id || $r['proved'] || !isset($by[2][$id])) continue;
+        $p = array_map(fn ($b) => $b[$id]['price'] ?? null, $by);
+        [$w, $all] = _aiVote($p, fn (float $a, float $b) => abs($a - $b) <= 0.005);
+        if ($w === null) continue;
+        if ($r['price'] === null || abs($r['price'] - $p[$w]) > 0.005) $rows[$k] = $by[$w][$id];
+        // 前两遍关于单价的话不要了，换成三遍合起来的说法
+        $d = array_values(preg_grep('/单价(不一样|，核对一下)/u', $doubts[$id] ?? [], PREG_GREP_INVERT));
+        if (!$all) $d[] = '三遍读的单价不一样：' . implode(' / ', array_map($f, $p)) . '，填的是 ' . $f($p[$w]) . '，看一眼原图';
+        if ($d) $doubts[$id] = $d; else unset($doubts[$id]);
+    }
+    return [$rows, $doubts];
 }
 
 /**
@@ -795,15 +904,15 @@ function _aiCheckQuoteRows(array $rows, array $catalog, array $doubts, array $me
     if ($totalOk) {
         // 总价一分不差，说明每一行的单价都没读错，两遍不一样的那点疑问可以放下
         foreach ($doubts as $id => $ds) {
-            $doubts[$id] = array_values(array_filter($ds, fn ($x) => !str_starts_with($x, '两遍读的单价不一样') && !str_starts_with($x, '两遍里只有一遍看清了单价')));
+            $doubts[$id] = array_values(preg_grep('/^[两三]遍(读的单价不一样|里只有一遍看清了单价)/u', $ds, PREG_GREP_INVERT));
             if (!$doubts[$id]) unset($doubts[$id]);
         }
     }
     if ($freight > 0) $notes[] = '报价单上另外写了运费 ' . $sym . $fmt($freight) . '，没有算进下面的单价';
     if ($otherCur !== '') array_unshift($notes, "报价单写的是{$otherCur}，这张单的成本价是" . ($cn[$cur] ?? $cur) . '，要先换算再保存');
     // 两遍读出来的数字不一样 = 这张图到了看不清的边上：两遍也可能一起看错，那种行标不出来，要提醒整张对一遍
-    $fuzzy = count(array_filter($doubts, fn ($ds) => (bool) preg_grep('/^两遍读的单价不一样.*看一眼原图|^两遍里只有一遍看清了单价/u', $ds)));
-    if ($fuzzy) $notes[] = "两遍读出来有 {$fuzzy} 行单价不一样，说明这张图不够清楚，没标黄的行也对一眼。有原图、PDF 或 Excel 就传那个";
+    $fuzzy = count(array_filter($doubts, '_aiPriceUnsure'));
+    if ($fuzzy) $notes[] = "有 {$fuzzy} 行单价几遍读出来不一样，说明这张图不够清楚，没标黄的行也对一眼。有原图、PDF 或 Excel 就传那个";
     $missing = array_values(array_filter($catalog, fn ($c) => !isset($seen[(int) $c['id']])));
     $rowsSeen = (int) ($meta['rows_seen'] ?? 0);
     if ($missing) {
@@ -902,30 +1011,56 @@ function _aiAlignRows(array $a, array $b): array
 }
 
 /** 两遍对读清单：以第一遍为准，不一样的记在这一行的 doubt 里；第一遍漏的行按位置补回来 */
-function _aiMergeListReads(array $main, ?array $check): array
+function _aiMergeListReads(array $main, ?array $check, ?array $third = null): array
 {
     foreach ($main as &$r) $r['doubt'] = [];
     unset($r);
     if ($check !== null) {
+        $times = $third === null ? '两遍' : '三遍';
+        $at3 = [];      // 第三遍的行对到第一遍的第几行
+        $ck3 = [];      // 同上，对到第二遍的第几行（第一遍漏掉的行用）
+        if ($third !== null) {
+            foreach (_aiAlignRows($main, $third) as [$i, $j]) if ($i !== null && $j !== null) $at3[$i] = $third[$j];
+            foreach (_aiAlignRows($check, $third) as [$i, $j]) if ($i !== null && $j !== null) $ck3[$i] = $third[$j];
+        }
         $out = [];
         foreach (_aiAlignRows($main, $check) as [$i, $j]) {
-            if ($i === null) {
-                $out[] = $check[$j] + ['doubt' => ['两遍里只有一遍认出了这一行，看看原图上有没有']];
+            // 同一行的几遍读法；某一遍没有这一行就空着
+            $rd = [$i === null ? null : $main[$i], $j === null ? null : $check[$j]];
+            if ($third !== null) $rd[] = $i === null ? ($ck3[$j] ?? null) : ($at3[$i] ?? null);
+            $r = ($rd[0] ?? $rd[1]) + ['doubt' => []];
+            if (count(array_filter($rd)) < 2) {
+                $r['doubt'][] = $times . '里只有一遍认出了这一行，看看原图上有没有';
+                $out[] = $r;
                 continue;
             }
-            $r = $main[$i];
-            if ($j === null) {
-                $r['doubt'][] = '两遍里只有一遍认出了这一行，看看原图上有没有';
-            } else {
-                $c = $check[$j];
-                if ($r['qty'] === null && $c['qty'] !== null) { $r['qty'] = $c['qty']; $r['doubt'][] = '两遍里只有一遍看清了数量'; }
-                elseif ($c['qty'] !== null && abs($r['qty'] - $c['qty']) > 1e-6) $r['doubt'][] = "数量两遍读的不一样：{$r['qty_text']} / {$c['qty_text']}";
-                if ($r['unit'] === '' && $c['unit'] !== '') $r['unit'] = $c['unit'];
-                elseif ($r['unit'] !== '' && $c['unit'] !== '' && !_aiSameUnit($r['unit'], $c['unit'])) $r['doubt'][] = "单位两遍读的不一样：{$r['unit']} / {$c['unit']}";
-                // 品名和规格的分界两遍可能不同，合起来比；只差空格、括号、全角半角不算
-                if (_mtNorm($r['name'] . $r['spec']) !== _mtNorm($c['name'] . $c['spec'])) {
-                    $r['doubt'][] = '另一遍读成：' . trim($c['name'] . ' ' . $c['spec']);
-                }
+            if ($third !== null && in_array(null, $rd, true)) $r['doubt'][] = '三遍里有一遍没有这一行，看看原图上有没有';
+            $col = fn (string $k) => array_map(fn ($x) => $x[$k] ?? null, $rd);
+            $said = fn (array $v) => implode(' / ', array_map(fn ($x) => (string) $x, array_filter($v, fn ($x) => $x !== null && $x !== '')));
+
+            [$w, $all] = _aiVote($col('qty'), fn ($a, $b) => abs($a - $b) <= 1e-6);
+            if ($w !== null) {
+                $r['qty'] = $rd[$w]['qty'];
+                $r['qty_text'] = $rd[$w]['qty_text'];
+                if (!$all) $r['doubt'][] = count(array_filter($col('qty'), fn ($x) => $x !== null)) === 1 ? $times . '里只有一遍看清了数量'
+                    : "数量{$times}读的不一样：" . $said($col('qty_text')) . ($third === null ? '' : "，填的是 {$r['qty_text']}");
+            }
+            [$w, $all] = _aiVote($col('unit'), '_aiSameUnit');
+            if ($w !== null) {
+                $r['unit'] = $rd[$w]['unit'];
+                if (!$all && count(array_filter($col('unit'))) > 1) $r['doubt'][] = "单位{$times}读的不一样：" . $said($col('unit')) . ($third === null ? '' : "，填的是 {$r['unit']}");
+            }
+            // 品名和规格的分界几遍可能不同，合起来比；只差空格、括号、全角半角不算
+            $nm = array_map(fn ($x) => $x === null ? null : _mtNorm($x['name'] . $x['spec']), $rd);
+            [$w, $all] = _aiVote($nm, fn (string $a, string $b) => $a === $b);
+            if ($w) {
+                $r['name'] = $rd[$w]['name'];
+                $r['spec'] = $rd[$w]['spec'];
+            }
+            if (!$all) {
+                $other = [];
+                foreach ($rd as $k => $x) if ($x !== null && $nm[$k] !== $nm[$w ?? 0]) $other[$nm[$k]] = trim($x['name'] . ' ' . $x['spec']);
+                if ($other) $r['doubt'][] = '另一遍读成：' . implode('；', $other);
             }
             $out[] = $r;
         }
@@ -936,4 +1071,10 @@ function _aiMergeListReads(array $main, ?array $check): array
     }
     unset($r);
     return $main;
+}
+
+/** 这一行的数量是不是几遍没读到一块去 */
+function _aiQtyUnsure(array $ds): bool
+{
+    return (bool) preg_grep('/^数量[两三]遍读的不一样|^[两三]遍里只有一遍看清了数量|^没认出数量/u', $ds);
 }

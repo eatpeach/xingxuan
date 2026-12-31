@@ -8,6 +8,7 @@
  *   ai.openai.api_key       API Key（必需）
  *   ai.openai.vision_model  识别模型：认图片、报价单、清单。留空 = AI_READ_MODEL
  *   ai.openai.check_model   复核模型：同一张图再读一遍。留空 = AI_CHECK_MODEL，填 off = 不复核
+ *   （两遍数字对不上时看第三遍的 AI_JUDGE_MODEL 只在代码里改，不放设置）
  *   ai.openai.model         文字模型：翻译、文案。留空 = AI_TEXT_MODEL
  *   ai.openai.endpoint      默认 https://api.openai.com/v1/chat/completions
  */
@@ -26,6 +27,7 @@ function _aiOpenaiCfg(PDO $pdo): ?array
         // 以前跟着走，文字模型设成便宜的 gpt-4o-mini，认图也就跟着用了它，错得没法用
         'vision_model' => trim(getSetting($pdo, 'ai.openai.vision_model', '')) ?: AI_READ_MODEL,
         'check_model' => strtolower($check) === 'off' ? '' : ($check ?: AI_CHECK_MODEL),
+        'judge_model' => AI_JUDGE_MODEL,
         'endpoint' => trim(getSetting($pdo, 'ai.openai.endpoint', 'https://api.openai.com/v1/chat/completions'))
             ?: 'https://api.openai.com/v1/chat/completions',
     ];
@@ -1059,23 +1061,32 @@ function _aiReadList(PDO $pdo, array $cfg, array $pages, string $hint = ''): arr
     $ask = ($hint !== '' ? "客户附加说明：{$hint}\n" : '') . '把下面的内容逐行抄成明细。';
     // 本公司常用品名只给复核那遍看：给了主读，字糊的时候它会往常用品名上靠（「防滑手套」读成「防割手套」），
     // 那是两样货。两遍读得不一样会标黄，由人看原图定
+    $map = _aiTermCorrectionMap($pdo);
     $res = _aiReadPages($cfg, _aiListPrompt(AI_LOOKALIKE), $pages, $ask, isset($pages[0]['image']), _aiListPrompt(_aiVocabPromptBlock($pdo)));
     if (!array_filter($res['main'], fn ($x) => $x !== null)) jsonError($res['error'] ?: 'AI 没读出内容，请换一张清楚点的图', 500);
 
-    $map = _aiTermCorrectionMap($pdo);
     $corr = [];
     $skip = [];
+    $merged = [];
+    $merge = function (int $k, ?array $third) use (&$res, $map, &$corr, &$skip): array {
+        $chk = $res['check'][$k] ?? null;
+        return _aiMergeListReads(
+            _aiFixTerms(_aiListRows($res['main'][$k]), $map, $corr),
+            $chk === null ? null : _aiFixTerms(_aiListRows($chk), $map, $skip),
+            $third === null ? null : _aiFixTerms(_aiListRows($third), $map, $skip)
+        );
+    };
+    foreach ($res['main'] as $k => $p) if ($p !== null) $merged[$k] = $merge($k, null);
+    // 两遍的数量对不上（图糊）的那几页，请最好的模型再看一遍
+    $blur = array_keys(array_filter($merged, fn ($rs) => (bool) array_filter($rs, fn ($r) => _aiQtyUnsure($r['doubt']))));
+    if (isset($pages[0]['image'])) foreach (_aiThirdLook($cfg, $res, array_values(array_filter($blur, fn ($k) => isset($res['check'][$k])))) as $k => $p) $merged[$k] = $merge($k, $p);
     $rows = [];
     $remarks = [];
     $seen = 0;
     $notes = [];
     foreach ($res['main'] as $k => $p) {
         if ($p === null) { $notes[] = '第 ' . ($k + 1) . ' 页没读出来（' . $res['error'] . '），这一页要另外识别'; continue; }
-        $chk = $res['check'][$k] ?? null;
-        $pageRows = _aiMergeListReads(
-            _aiFixTerms(_aiListRows($p), $map, $corr),
-            $chk === null ? null : _aiFixTerms(_aiListRows($chk), $map, $skip)
-        );
+        $pageRows = $merged[$k];
         $n = (int) ($p['rows_seen'] ?? 0);
         $seen += max($n, count($pageRows));
         if ($n > count($pageRows) + 1) $notes[] = (count($pages) > 1 ? '第 ' . ($k + 1) . ' 页' : '') . "数到 {$n} 行，只抄下来 " . count($pageRows) . ' 行，对着原件核一遍';
@@ -1090,8 +1101,9 @@ function _aiReadList(PDO $pdo, array $cfg, array $pages, string $hint = ''): arr
             'qty' => $r['qty'], 'unit' => _aiNormalizeUnit($r['unit']), 'doubt' => $r['doubt'],
         ];
     }
-    $fuzzy = count(array_filter($items, fn ($x) => (bool) preg_grep('/^数量两遍读的不一样|^两遍里只有一遍看清了数量|^没认出数量/u', $x['doubt'])));
-    if ($fuzzy && isset($pages[0]['image'])) $notes[] = "有 {$fuzzy} 行数量两遍读的不一样或没看清，说明这张图不够清楚，没标黄的行也对一眼。有原图、PDF 或 Excel 就传那个";
+    if (($t = _aiSingleNote($res)) !== '') $notes[] = $t;
+    $fuzzy = count(array_filter($items, fn ($x) => _aiQtyUnsure($x['doubt'])));
+    if ($fuzzy && isset($pages[0]['image'])) $notes[] = "有 {$fuzzy} 行数量几遍读的不一样或没看清，说明这张图不够清楚，没标黄的行也对一眼。有原图、PDF 或 Excel 就传那个";
     return [
         'items' => $items,
         'remark' => implode('；', $remarks),
@@ -1117,7 +1129,8 @@ function _aiLog(PDO $pdo, ...$args): void
 /** 操作日志里的那半句：用了什么模型、几秒、标黄几行。以后再说「不准」，先看这里 */
 function _aiLogTail(array $info, int $doubts): string
 {
-    return sprintf('，标黄 %d 行，%s%s %.1f 秒', $doubts, $info['model'] ?? '', !empty($info['check_model']) ? '+' . $info['check_model'] : '', (float) ($info['seconds'] ?? 0));
+    return sprintf('，标黄 %d 行，%s%s%s %.1f 秒', $doubts, $info['model'] ?? '', !empty($info['check_model']) ? '+' . $info['check_model'] : '',
+        !empty($info['judge_model']) ? "，{$info['judge_model']} 再看了 {$info['judge_pages']} 页" : '', (float) ($info['seconds'] ?? 0));
 }
 
 function handle_aiParseInquiryText(PDO $pdo, array $input, array $user): void
@@ -1339,14 +1352,12 @@ function _aiReadSupplierQuote(array $cfg, array $catalog, array $src, array $opt
         return $out + ['remark' => $q['remark'], 'mode' => 'table', 'match_mode' => $mt['mode'], 'rows_read' => count($rows), 'info' => null];
     }
 
-    // ② 图片、扫描件、随手写的文字：AI 照抄 + 对行，图片再让另一个模型读一遍
+    // ② 图片、扫描件、随手写的文字：AI 照抄 + 对行，图片再让另一个模型读一遍；两遍单价对不上才请最好的模型看第三遍
     $pages = !empty($src['images']) ? $src['images'] : [['text' => mb_substr((string) $src['text'], 0, 30000)]];
     $res = _aiReadPages($cfg, _aiQuotePrompt($catalog), $pages, '下面是供应商发来的报价单，把每一行抄下来并对到询价清单。',
         !empty($src['images']) && ($opt['check'] ?? true));
     if (!array_filter($res['main'], fn ($x) => $x !== null)) jsonError($res['error'] ?: 'AI 没读出内容，请换一张清楚点的图', 500);
 
-    $rows = [];
-    $doubts = [];
     $seen = 0;
     $total = '';
     $tax = '';
@@ -1362,12 +1373,10 @@ function _aiReadSupplierQuote(array $cfg, array $catalog, array $src, array $opt
         $thousand = $thousand || $k;
         return $r;
     };
+    $merged = [];      // 每页：[行, 疑点]
     foreach ($res['main'] as $k => $p) {
         if ($p === null) { $lost[] = $k + 1; continue; }
-        $pr = $read($p);
-        [$pr, $pd] = _aiMergeQuoteReads($pr, isset($res['check'][$k]) ? $read($res['check'][$k]) : null, $qc ?: $cur);
-        $rows = array_merge($rows, $pr);
-        foreach ($pd as $id => $x) $doubts[$id] = array_merge($doubts[$id] ?? [], $x);
+        $merged[$k] = _aiMergeQuoteReads($read($p), isset($res['check'][$k]) ? $read($res['check'][$k]) : null, $qc ?: $cur);
         $seen += max((int) ($p['rows_seen'] ?? 0), 0);
         // 总价一般在最后一页，前面几页可能有本页小计：以最后写了的为准
         if (_aiNum($p['total'] ?? '', $cur) !== null) $total = (string) $p['total'];
@@ -1376,9 +1385,27 @@ function _aiReadSupplierQuote(array $cfg, array $catalog, array $src, array $opt
         $t = trim((string) ($p['remark'] ?? ''));
         if ($t !== '' && !in_array($t, $remarks, true)) $remarks[] = $t;
     }
-    $out = _aiCheckQuoteRows($rows, $catalog, $doubts, $meta + ['total' => $total, 'tax' => $tax, 'freight' => $freight, 'thousand' => $thousand, 'quote_cur' => $qc, 'rows_seen' => $seen]);
-    foreach ($lost as $n) {
-        $msg = "第 {$n} 页没读出来（{$res['error']}），这一页要另外识别";
+    $settle = function () use (&$merged, &$rows, &$thousand, $catalog, $meta, $total, $tax, $freight, $qc, $seen): array {
+        $rows = [];
+        $doubts = [];
+        foreach ($merged as [$pr, $pd]) {
+            $rows = array_merge($rows, $pr);
+            foreach ($pd as $id => $x) $doubts[$id] = array_merge($doubts[$id] ?? [], $x);
+        }
+        return _aiCheckQuoteRows($rows, $catalog, $doubts, $meta + ['total' => $total, 'tax' => $tax, 'freight' => $freight, 'thousand' => $thousand, 'quote_cur' => $qc, 'rows_seen' => $seen]);
+    };
+    $rows = [];
+    $out = $settle();
+    // 总价对得上就不用再看了：每一行都没读错
+    $blur = $out['total_ok'] ? [] : array_keys(array_filter($merged, fn ($m) => (bool) array_filter($m[1], '_aiPriceUnsure')));
+    $third = _aiThirdLook($cfg, $res, $blur);
+    foreach ($third as $k => $p) {
+        $merged[$k] = _aiVotePrices($merged[$k][0], $merged[$k][1], [$read($res['main'][$k]), $read($res['check'][$k]), $read($p)], $qc ?: $cur);
+    }
+    if ($third) $out = $settle();
+    $say = array_map(fn ($n) => "第 {$n} 页没读出来（{$res['error']}），这一页要另外识别", $lost);
+    if (($t = _aiSingleNote($res)) !== '') $say[] = $t;
+    foreach (array_reverse($say) as $msg) {
         array_unshift($out['notes'], $msg);
         array_unshift($out['warnings'], $msg);
     }
