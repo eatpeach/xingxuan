@@ -138,6 +138,38 @@ function _aiNextModel(array $tried): ?string
 }
 
 /**
+ * 换模型以前先在线上比一比：管理员的请求头 X-Ai-Try 可以临时指定这一次用哪几个模型，
+ * 比如 "read=gpt-6.1-terra; check=off; text=gpt-6-luna"。只管这一次请求，不动设置，同事照常用。
+ * 各用了多少 token 回在响应头 X-Ai-Usage 里，好算钱。
+ */
+function _aiParseTry(string $h): array
+{
+    $keys = ['read' => 'vision_model', 'check' => 'check_model', 'text' => 'model'];
+    $out = [];
+    foreach (explode(';', $h) as $part) {
+        [$k, $v] = array_map('trim', array_pad(explode('=', $part, 2), 2, ''));
+        if (!isset($keys[$k]) || !preg_match('/^(off|gpt-[\w.\-]+(:\w+)?)$/', $v)) continue;
+        if ($v === 'off' && $k !== 'check') continue;
+        $out[$keys[$k]] = $v === 'off' ? '' : $v;
+    }
+    return $out;
+}
+
+/** 这一次请求各模型用了多少 token，写进响应头（只在比较模型时） */
+function _aiUsageHeader(array $results): void
+{
+    static $sum = [];
+    foreach ($results as $r) {
+        if (!$r['ok']) continue;
+        $u = $r['data']['usage'] ?? [];
+        $sum[$r['model']]['in'] = ($sum[$r['model']]['in'] ?? 0) + (int) ($u['prompt_tokens'] ?? 0);
+        $sum[$r['model']]['cached'] = ($sum[$r['model']]['cached'] ?? 0) + (int) ($u['prompt_tokens_details']['cached_tokens'] ?? 0);
+        $sum[$r['model']]['out'] = ($sum[$r['model']]['out'] ?? 0) + (int) ($u['completion_tokens'] ?? 0);
+    }
+    if (!headers_sent()) header('X-Ai-Usage: ' . json_encode($sum));
+}
+
+/**
  * 同时发几个请求，谁先回来先处理，出错的当场换参数 / 换模型重试，不用等别人。
  * @param array $jobs 每个：messages、model、opts（max_tokens / effort / temperature）、optional（复核用：回不来就算了，不换模型）
  * @param float $deadline microtime(true) 到这个点为止
@@ -220,6 +252,7 @@ function _aiRunJobs(array $cfg, array $jobs, float $deadline): array
         curl_close($ch);
     }
     curl_multi_close($mh);
+    if (!empty($cfg['try'])) _aiUsageHeader($out);
     return $out;
 }
 

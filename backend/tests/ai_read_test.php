@@ -200,6 +200,9 @@ foreach (array_merge(glob(dirname(__DIR__) . '/api/handlers/*.php'), glob(dirnam
 }
 $eq('没有哪个功能自己写死模型名', $old, []);
 
+$eq('比较模型时临时指定', [_aiParseTry('read=gpt-6.1-terra; check=off; text=gpt-6-luna:medium'), _aiParseTry(''), _aiParseTry('read=off; check=http://x; foo=gpt-6'), _aiParseTry('check=gpt-6.2-sol')],
+    [['vision_model' => 'gpt-6.1-terra', 'check_model' => '', 'model' => 'gpt-6-luna:medium'], [], [], ['check_model' => 'gpt-6.2-sol']]);
+
 echo "\n10. 等 AI 的时候不占着数据库\n";
 // 查询只取一行、不关游标，会一直占着读事务。等 AI 的十几秒里只要别人存过东西，这边再写就直接报 database is locked，整次识别白做（20261230 上线时撞到）
 $bad = [];

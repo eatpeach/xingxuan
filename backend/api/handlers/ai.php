@@ -19,7 +19,7 @@ function _aiOpenaiCfg(PDO $pdo): ?array
     $key = trim(getSetting($pdo, 'ai.openai.api_key', ''));
     if ($key === '') return null;
     $check = trim(getSetting($pdo, 'ai.openai.check_model', ''));
-    return [
+    $cfg = [
         'api_key' => $key,
         'model' => trim(getSetting($pdo, 'ai.openai.model', '')) ?: AI_TEXT_MODEL,
         // 【20261230】留空时用代码里最好的那个，不再跟着文字模型走：
@@ -29,6 +29,17 @@ function _aiOpenaiCfg(PDO $pdo): ?array
         'endpoint' => trim(getSetting($pdo, 'ai.openai.endpoint', 'https://api.openai.com/v1/chat/completions'))
             ?: 'https://api.openai.com/v1/chat/completions',
     ];
+    // 比较模型用（只有管理员）：见 _aiParseTry()
+    $try = _aiParseTry((string) ($_SERVER['HTTP_X_AI_TRY'] ?? ''));
+    if ($try) {
+        $p = ($tok = getBearerToken()) ? verifyTokenString($tok) : null;
+        $st = $pdo->prepare("SELECT role FROM users WHERE id = ? AND is_active = 1");
+        $st->execute([(int) ($p['uid'] ?? 0)]);
+        $role = (string) $st->fetchColumn();
+        $st->closeCursor();
+        if ($role === 'admin') $cfg = array_merge($cfg, $try, ['try' => true]);
+    }
+    return $cfg;
 }
 
 /**
